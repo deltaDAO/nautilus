@@ -35,14 +35,26 @@ import {
   assertPresentationRequest,
   presentationUrlProblem
 } from './requestChecks.js'
-import { ASSET_ACCESS_TRANSACTION_DATA_TYPE, requestUriHost } from './ssi.js'
-import { CredentialPresentationError } from './WaltIdProvider.js'
-import { WaltIdWalletError } from './waltid/client.js'
 import {
+  ASSET_ACCESS_TRANSACTION_DATA_TYPE,
+  normalizeVerifierHost,
+  requestUriHost
+} from './ssi.js'
+import { CredentialPresentationError } from './WaltIdProvider.js'
+import {
+  AccessKeyTokenSource,
+  type AccessKeyTokenSourceOptions,
+  readAccessKeyEnv
+} from './waltid/accessKey.js'
+import { WaltIdWalletError } from './waltid/client.js'
+import { accessKeyCodeReason, defaultHint } from './waltid/gatewayErrors.js'
+import {
+  type AccessKeyAccount,
   type WalletApi2,
   type WalletApi2CredentialOption,
   WalletApi2HttpClient,
-  type WalletApi2Preview
+  type WalletApi2Preview,
+  type WalletApi2TokenSource
 } from './waltid/wallet2.js'
 
 /** How much of the wallet's message goes into a `CredentialPresentationError`. */
@@ -56,9 +68,10 @@ export interface WalletApi2CredentialProviderOptions {
   walletApi?: string
   /**
    * The account's wallet-api2 session token (a Hanko session JWT on the platform), or a
-   * function returning a current one. Required with `walletApi`. Never logged.
+   * function returning a current one, or a `WalletApi2TokenSource` (an
+   * `AccessKeyTokenSource`: see `withAccessKey`). Required with `walletApi`. Never logged.
    */
-  token?: string | (() => string | Promise<string>)
+  token?: string | (() => string | Promise<string>) | WalletApi2TokenSource
   /** A custom wallet-api2 implementation, e.g. a backend-for-frontend, or for tests. */
   wallet?: WalletApi2
   /**
@@ -93,9 +106,154 @@ export interface WalletApi2CredentialProviderOptions {
   ) => Promise<CredentialSelection>
 }
 
+/**
+ * What `withAccessKey` takes: the API gateway, the key, and the provider's own options.
+ * `address` defaults to the consumer of each order (the chain signer's address).
+ */
+export type WalletApi2AccessKeyOptions = Omit<
+  AccessKeyTokenSourceOptions,
+  'scopes'
+> &
+  Omit<WalletApi2CredentialProviderOptions, 'walletApi' | 'token' | 'wallet'>
+
+/** A token source that can say what its key may do (`AccessKeyTokenSource`). */
+type AccountTokenSource = WalletApi2TokenSource & {
+  check(signal?: AbortSignal): Promise<AccessKeyAccount>
+}
+
+function isAccessKeySource(
+  source: WalletApi2TokenSource | undefined
+): source is AccountTokenSource {
+  return (
+    !!source &&
+    typeof (source as Partial<AccountTokenSource>).check === 'function'
+  )
+}
+
+function isTokenSource(value: unknown): value is WalletApi2TokenSource {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as WalletApi2TokenSource).getToken === 'function' &&
+    typeof (value as WalletApi2TokenSource).invalidate === 'function'
+  )
+}
+
+/** The note added to `no-matching-credential` when presenting with an access token. */
+const ACCESS_LIST_HINT =
+  'Admin: an access key presents only the credentials in its scope; add the credential the asset asks for to the key (Wallet UI → Access keys → the key → Scope).'
+
+/** Where an admin changes an access key. */
+const KEY_SCOPE_PAGE = 'Wallet UI → Access keys → the key → Scope'
+
 export class WalletApi2CredentialProvider implements CredentialProvider {
-  private readonly wallet: WalletApi2
-  private readonly options: WalletApi2CredentialProviderOptions
+  /**
+   * Presents with an org-issued access key, for scripts, CI jobs and local MCP servers: the
+   * provider exchanges the key (`pxk_…`) at the wallet UI's API gateway for short-lived,
+   * DPoP-bound access tokens (`AccessKeyTokenSource`) with the scope `present`. The gateway
+   * URL is the only endpoint. `credentials.tokenSource` is the source, to call `check()` or
+   * `revoke()` on.
+   *
+   * Without `walletId` or `address`, tokens are asked for the consumer of the order (the
+   * chain signer's address), and the key must have a wallet for it.
+   */
+  static withAccessKey(
+    options: WalletApi2AccessKeyOptions
+  ): WalletApi2CredentialProvider & {
+    readonly tokenSource: AccessKeyTokenSource
+  } {
+    const {
+      gateway,
+      accessKey,
+      accessKeyFile,
+      walletId,
+      address,
+      organization,
+      actor,
+      resource,
+      timeoutMs,
+      dpopSigner,
+      fetchImpl,
+      ...rest
+    } = options
+    const tokenSource = new AccessKeyTokenSource({
+      gateway,
+      accessKey,
+      accessKeyFile,
+      walletId,
+      address,
+      organization,
+      actor,
+      resource,
+      timeoutMs,
+      dpopSigner,
+      fetchImpl,
+      scopes: ['present'],
+      allowInsecureTransport: rest.allowInsecureTransport
+    })
+    const provider = new WalletApi2CredentialProvider({
+      ...rest,
+      ...(walletId ? { walletId } : {}),
+      walletApi: tokenSource.gateway,
+      wallet: new WalletApi2HttpClient({
+        apiUrl: tokenSource.gateway,
+        token: tokenSource,
+        allowInsecureTransport: rest.allowInsecureTransport,
+        timeoutMs,
+        fetchImpl
+      }),
+      token: tokenSource
+    })
+    return provider as WalletApi2CredentialProvider & {
+      readonly tokenSource: AccessKeyTokenSource
+    }
+  }
+
+  /**
+   * `withAccessKey` with the key from `PONTUSX_ACCESS_KEY` and the wallet UI from
+   * `PONTUSX_WALLET_URL` (the gateway is `<PONTUSX_WALLET_URL>/api/gateway`), or from `env`.
+   */
+  static fromEnv(
+    options: Omit<
+      WalletApi2AccessKeyOptions,
+      'gateway' | 'accessKey' | 'accessKeyFile'
+    > & {
+      env?: Record<string, string | undefined>
+    } = {}
+  ): WalletApi2CredentialProvider & {
+    readonly tokenSource: AccessKeyTokenSource
+  } {
+    const { env, ...rest } = options
+    return WalletApi2CredentialProvider.withAccessKey({
+      ...rest,
+      ...readAccessKeyEnv(
+        env ??
+          (
+            globalThis as {
+              process?: { env?: Record<string, string | undefined> }
+            }
+          ).process?.env ??
+          {}
+      )
+    })
+  }
+
+  readonly #wallet: WalletApi2
+  readonly #options: WalletApi2CredentialProviderOptions
+  /** The token source, when `token` is one (an `AccessKeyTokenSource`). */
+  readonly #source?: WalletApi2TokenSource
+  /** The access key's token source, when the provider presents with an access key. */
+  readonly tokenSource?: AccessKeyTokenSource
+  /**
+   * The pre-flight of the access token, kept for the token it ran with and at most
+   * `PREFLIGHT_TTL_MS`; dropped whenever `prepare()` fails from it, so an admin's fix takes
+   * effect at the next call.
+   */
+  #preflight?: {
+    token: string
+    at: number
+    account: Promise<AccessKeyAccount>
+  }
 
   constructor(options: WalletApi2CredentialProviderOptions) {
     if (!options.wallet && !(options.walletApi && options.token))
@@ -103,8 +261,11 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
         'WalletApi2CredentialProvider needs a walletApi URL and its session token, or a wallet implementation.'
       )
 
-    this.options = options
-    this.wallet =
+    this.#options = options
+    if (isTokenSource(options.token)) this.#source = options.token
+    if (options.token instanceof AccessKeyTokenSource)
+      this.tokenSource = options.token
+    this.#wallet =
       options.wallet ??
       new WalletApi2HttpClient({
         apiUrl: options.walletApi as string,
@@ -117,12 +278,129 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
    * Resolves the consumer's wallet before nautilus opens a session at the node, so a wallet
    * account without a wallet for the consumer's address (or a rejected token) fails with
    * `wallet-setup` and no pending session is left behind.
+   *
+   * With an access key: gets a token for the consumer's address (a refusal of the key is
+   * `access-key`), checks that the token acts from the consumer and from a pinned
+   * `walletId`, and runs the pre-flight (`check()`, at most once a minute per token): a key
+   * whose scope allows no presenting, not this node's verifier, or no credentials fails
+   * here (`out-of-scope`, `no-matching-credential`), before a session is opened.
    */
   async prepare(context: CredentialPreparation): Promise<void> {
-    await this.resolveWallet(context.consumerAddress)
+    const source = this.#source
+    if (!isAccessKeySource(source)) {
+      await this.resolveWallet(context.consumerAddress)
+      return
+    }
+    await this.accessKeyWallet(context.consumerAddress)
+    try {
+      await this.checkAccount(source, context)
+    } catch (error) {
+      this.#preflight = undefined
+      throw error
+    }
   }
 
+  /** The pre-flight's verdict for `context`; throws when the key cannot present. */
+  private async checkAccount(
+    source: AccountTokenSource,
+    context: CredentialPreparation
+  ): Promise<void> {
+    const token = await source.getToken()
+    const cached = this.#preflight
+    if (
+      !cached ||
+      cached.token !== token ||
+      Date.now() - cached.at > PREFLIGHT_TTL_MS
+    )
+      this.#preflight = { token, at: Date.now(), account: source.check() }
+    let account: AccessKeyAccount
+    try {
+      account = await (
+        this.#preflight as { account: Promise<AccessKeyAccount> }
+      ).account
+    } catch (error) {
+      throw walletError(
+        'The access key pre-flight (auth/account) failed',
+        error,
+        (t) => t,
+        true
+      )
+    }
+
+    const key = `The access key ${sanitize(account.keyId, 40, null)}${account.keyName ? ` (${sanitize(account.keyName, 80, null)})` : ''}`
+    if (!account.scopes.includes('present'))
+      throw new CredentialPresentationError(
+        `${key} has a token without the scope present, so it cannot present. Admin: allow "present" on the key (${KEY_SCOPE_PAGE}).`,
+        { code: 'scope_not_enabled', hint: defaultHint('scope_not_enabled') },
+        'out-of-scope'
+      )
+    if (!account.verifiers.length)
+      throw new CredentialPresentationError(
+        `${key} may present to no verifier. Admin: add the verifier of ${context.node.nodeUri} (${KEY_SCOPE_PAGE}).`,
+        {
+          code: 'verifier_not_allowed',
+          hint: defaultHint('verifier_not_allowed')
+        },
+        'out-of-scope'
+      )
+
+    let announced: string | undefined
+    try {
+      announced = (await context.node.getSsiCapabilities?.())
+        ?.verifierPublicHost
+    } catch {
+      announced = undefined
+    }
+    const allowed = new Set(
+      account.verifiers.map((verifier) =>
+        normalizeVerifierHost(verifier.responseUriOrigin)
+      )
+    )
+    const verifierHost = announced ?? this.#options.expectedVerifierHost
+    if (verifierHost) {
+      const host = normalizeVerifierHost(verifierHost)
+      if (!allowed.has(host))
+        throw new CredentialPresentationError(
+          `${key} may present to ${[...allowed].map((h) => sanitize(h, 100, null)).join(', ')}, not to the verifier of ${context.node.nodeUri} (${sanitize(host, 100, null)}). Admin: add that verifier to the key (${KEY_SCOPE_PAGE}).`,
+          {
+            code: 'verifier_not_allowed',
+            verifierHost: host,
+            allowedVerifiers: [...allowed],
+            hint: defaultHint('verifier_not_allowed')
+          },
+          'out-of-scope'
+        )
+    }
+
+    if (!account.credentialIds.length)
+      throw new CredentialPresentationError(
+        `${key} has no credentials in its scope. ${ACCESS_LIST_HINT}`,
+        { code: 'no_presentable_credentials', hint: ACCESS_LIST_HINT },
+        'no-matching-credential'
+      )
+  }
+
+  /**
+   * Presents for one session. With an access token, a preview that newer previews of the
+   * same token replaced (`handle_evicted`) is made again once, which asks
+   * `onSelectCredentials` again.
+   */
   async present(challenge: CredentialChallenge): Promise<void> {
+    try {
+      await this.presentOnce(challenge)
+    } catch (error) {
+      // The handle was replaced by newer previews of the same token: preview again, once.
+      if (
+        error instanceof CredentialPresentationError &&
+        (error.details as { code?: unknown } | undefined)?.code ===
+          'handle_evicted'
+      )
+        return this.presentOnce(challenge)
+      throw error
+    }
+  }
+
+  private async presentOnce(challenge: CredentialChallenge): Promise<void> {
     if (challenge.protocol !== 'oid4vp')
       throw new CredentialPresentationError(
         `${challenge.node.nodeUri} has a policy server, whose presentation requests walt.id's wallet-api2 cannot answer. Use a WaltIdCredentialProvider.`,
@@ -133,12 +411,12 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
     const requestUri = challenge.redirectUri
     assertPresentationRequest(
       requestUri,
-      this.options.allowInsecureTransport === true
+      this.#options.allowInsecureTransport === true
     )
 
-    const verifierHost = (
-      challenge.verifierHost ?? this.options.expectedVerifierHost
-    )?.toLowerCase()
+    const expected =
+      challenge.verifierHost ?? this.#options.expectedVerifierHost
+    const verifierHost = expected && normalizeVerifierHost(expected)
     const requestHost = requestUriHost(requestUri)
     if (verifierHost && requestHost !== verifierHost)
       throw new CredentialPresentationError(
@@ -147,23 +425,21 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
         'request-invalid'
       )
 
-    const walletId =
-      this.options.walletId ||
-      this.wallets.get(challenge.consumerAddress.toLowerCase()) ||
-      (await this.resolveWallet(challenge.consumerAddress))
+    const walletId = await this.walletFor(challenge.consumerAddress)
     const remove = sessionIdRemover(challenge.sessionId)
 
     let opened: Awaited<ReturnType<WalletApi2['previewPresentation']>>
     try {
-      opened = await this.wallet.previewPresentation(walletId, {
+      opened = await this.#wallet.previewPresentation(walletId, {
         requestUrl: requestUri,
-        ...(this.options.holderDid ? { did: this.options.holderDid } : {})
+        ...(this.#options.holderDid ? { did: this.#options.holderDid } : {})
       })
     } catch (error) {
       throw walletError(
         'The wallet could not read the presentation request',
         error,
-        remove
+        remove,
+        isAccessKeySource(this.#source)
       )
     }
 
@@ -173,13 +449,26 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
       error: unknown
     ): Promise<never> => {
       try {
-        await this.wallet.rejectPresentation(walletId, { handle, errorCode })
+        await this.#wallet.rejectPresentation(walletId, { handle, errorCode })
       } catch (rejectError) {
         if (debugEnabled('sensitive', 'wallet'))
           debugRaw('wallet', 'reject-handle failed', rejectError)
       }
       throw error
     }
+
+    // wallet-api2 answers an invalid preview with `access_denied` when no credential combination
+    // of the wallet satisfies the request (for an access token: also when the credentials it
+    // would need are not in the key's scope).
+    if (!preview.valid && preview.error?.code === 'access_denied')
+      return decline(
+        'access_denied',
+        new CredentialPresentationError(
+          `The wallet holds no credential combination that satisfies the presentation request${preview.error.message ? ` (${remove(sanitize(remove(preview.error.message), MAX_PRESENTATION_ERROR_LENGTH, null))})` : ''}.${isAccessKeySource(this.#source) ? ` ${ACCESS_LIST_HINT}` : ''}`,
+          { errorCode: 'access_denied' },
+          'no-matching-credential'
+        )
+      )
 
     if (!preview.valid)
       return decline(
@@ -195,7 +484,7 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
       preview,
       challenge,
       verifierHost,
-      this.options.allowInsecureTransport === true
+      this.#options.allowInsecureTransport === true
     )
     if (problem)
       return decline(
@@ -212,9 +501,9 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
     }
 
     let selection: CredentialSelection
-    if (this.options.onSelectCredentials) {
+    if (this.#options.onSelectCredentials) {
       try {
-        selection = await this.options.onSelectCredentials(matches, preview)
+        selection = await this.#options.onSelectCredentials(matches, preview)
       } catch (error) {
         return decline('access_denied', error)
       }
@@ -230,7 +519,7 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
         return decline(
           'access_denied',
           new CredentialPresentationError(
-            `The wallet holds no credentials for ${chosen.missing.map((ids) => ids.join(' + ')).join(', or ')}, which the presentation requires.`,
+            `The wallet holds no credentials for ${chosen.missing.map((ids) => ids.join(' + ')).join(', or ')}, which the presentation requires.${isAccessKeySource(this.#source) ? ` ${ACCESS_LIST_HINT}` : ''}`,
             { missing: chosen.missing },
             'no-matching-credential'
           )
@@ -281,7 +570,7 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
     const keyId = preview.holder?.keyId ?? preview.keyId
     let result: Awaited<ReturnType<WalletApi2['submitPresentation']>>
     try {
-      result = await this.wallet.submitPresentation(walletId, {
+      result = await this.#wallet.submitPresentation(walletId, {
         handle,
         selectedCredentialOptions,
         ...(keyId ? { keyId } : {}),
@@ -291,7 +580,8 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
       throw walletError(
         'The wallet could not present the credentials',
         error,
-        remove
+        remove,
+        isAccessKeySource(this.#source)
       )
     }
 
@@ -306,12 +596,31 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
   /** Wallet ids already resolved, by lower-cased address. */
   private readonly wallets = new Map<string, string>()
 
+  /** The wallet to present from: the access token's, the pinned one, or the organisation's for `address`. */
+  private async walletFor(address: string): Promise<string> {
+    if (isAccessKeySource(this.#source)) return this.accessKeyWallet(address)
+    return (
+      this.#options.walletId ||
+      this.wallets.get(address.toLowerCase()) ||
+      (await this.resolveWallet(address))
+    )
+  }
+
   /** Resolve the pinned or address-matched wallet against the current account. */
   private async resolveWallet(address: string): Promise<string> {
     let wallets: Awaited<ReturnType<WalletApi2['listWallets']>>
     try {
-      wallets = await this.wallet.listWallets()
+      wallets = await this.#wallet.listWallets()
     } catch (error) {
+      if (
+        error instanceof WaltIdWalletError &&
+        error.code === 'hanko_token_not_accepted'
+      )
+        throw walletError(
+          "Could not list the organisation's wallets",
+          error,
+          (t) => t
+        )
       throw new CredentialPresentationError(
         `Could not list the organisation's wallets (${error instanceof Error ? error.message : String(error)}).`,
         undefined,
@@ -319,7 +628,7 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
       )
     }
 
-    const pinned = this.options.walletId
+    const pinned = this.#options.walletId
     if (pinned) {
       if (!wallets.some((wallet) => wallet.walletId === pinned))
         throw new CredentialPresentationError(
@@ -342,6 +651,66 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
 
     this.wallets.set(address.toLowerCase(), own.walletId)
     return own.walletId
+  }
+
+  /**
+   * The wallet of an access token: the one it was issued for. Gets a token when needed (for
+   * the consumer's address, unless `walletId` or `address` was pinned); the token must act
+   * from `consumer`, and from a pinned `walletId`.
+   */
+  private async accessKeyWallet(consumer: string): Promise<string> {
+    const source = this.#source as AccountTokenSource
+    const keySource =
+      source instanceof AccessKeyTokenSource ? source : undefined
+    keySource?.preferAddress(consumer)
+    try {
+      await source.getToken()
+    } catch (error) {
+      if (
+        keySource?.addressPreferred &&
+        error instanceof WaltIdWalletError &&
+        (error.code === 'wallet_not_in_scope' ||
+          error.code === 'consumer_mismatch')
+      )
+        throw new CredentialPresentationError(
+          `The access key ${keySource.keyId} has no wallet for ${consumer}, the address that signs the order. Order with the address of a wallet in the key's scope, or ask an admin to add the wallet of ${consumer} to the key.`,
+          {
+            code: 'consumer_mismatch',
+            hint: defaultHint('consumer_mismatch')
+          },
+          'out-of-scope'
+        )
+      throw walletError(
+        'Could not get an access token for the access key',
+        error,
+        (t) => t,
+        true
+      )
+    }
+    const actsFrom = source.address
+    if (actsFrom && actsFrom.toLowerCase() !== consumer.toLowerCase())
+      throw new CredentialPresentationError(
+        `The access token acts from ${sanitize(actsFrom, 42, null)}, but the order is for ${consumer}. The wallet presents for its own address only: order with ${sanitize(actsFrom, 42, null)}, or leave address and walletId out so the token is asked for the consumer.`,
+        {
+          code: 'consumer_mismatch',
+          hint: defaultHint('consumer_mismatch')
+        },
+        'out-of-scope'
+      )
+    const walletId = source.walletId
+    if (!walletId)
+      throw new CredentialPresentationError(
+        'The access token names no wallet.',
+        { code: 'wrong_endpoint' },
+        'access-key'
+      )
+    if (this.#options.walletId && this.#options.walletId !== walletId)
+      throw new CredentialPresentationError(
+        `walletId ${this.#options.walletId} is not the wallet of the access token (${walletId}).`,
+        { code: 'wallet_mismatch', hint: defaultHint('wallet_mismatch') },
+        'out-of-scope'
+      )
+    return walletId
   }
 }
 
@@ -503,7 +872,8 @@ function defaultSelection(
 function walletError(
   what: string,
   error: unknown,
-  remove: (text: string) => string
+  remove: (text: string) => string,
+  accessToken = false
 ): CredentialPresentationError {
   if (error instanceof CredentialPresentationError) return error
   const message =
@@ -512,10 +882,35 @@ function walletError(
     sanitize(remove(message), MAX_PRESENTATION_ERROR_LENGTH, null)
   )
   const status = error instanceof WaltIdWalletError ? error.status : undefined
+  const code = error instanceof WaltIdWalletError ? error.code : undefined
+  const hint = error instanceof WaltIdWalletError ? error.hint : undefined
+  const retryAfter =
+    error instanceof WaltIdWalletError ? error.retryAfter : undefined
 
+  const missingGrant = accessToken && code === 'credential_not_in_scope'
   return new CredentialPresentationError(
-    `${what}: ${errorMessage}`,
-    { errorMessage, ...(status ? { status } : {}) },
-    status === 401 || status === 403 ? 'wallet-setup' : 'wallet-failed'
+    `${what}: ${errorMessage}${missingGrant ? ` ${ACCESS_LIST_HINT}` : ''}`,
+    {
+      errorMessage,
+      ...(status ? { status } : {}),
+      ...(code ? { code } : {}),
+      ...(hint
+        ? { hint: remove(hint) }
+        : missingGrant
+          ? { hint: ACCESS_LIST_HINT }
+          : accessToken && code && defaultHint(code)
+            ? { hint: defaultHint(code) }
+            : {}),
+      ...(retryAfter !== undefined ? { retryAfter } : {})
+    },
+    // The gateway also returns hanko_token_not_accepted to a Bearer request.
+    code && (accessToken || code === 'hanko_token_not_accepted')
+      ? accessKeyCodeReason(code)
+      : status === 401 || status === 403
+        ? 'wallet-setup'
+        : 'wallet-failed'
   )
 }
+
+/** How long a pre-flight answer is reused for the same token. */
+const PREFLIGHT_TTL_MS = 60_000

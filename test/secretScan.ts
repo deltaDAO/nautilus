@@ -129,6 +129,15 @@ const PATTERNS: [string, (text: string) => boolean][] = [
       )
   ],
   ['bearer credential', (text) => /Bearer\s+(?!<redacted>)\S/i.test(text)],
+  ['DPoP credential', (text) => /\bDPoP\s+(?!<redacted>)px[kt]_/i.test(text)],
+  [
+    'wallet-api2 access key',
+    (text) => /(?<![A-Za-z0-9])pxk_[A-Za-z0-9_-]{8,}/.test(text)
+  ],
+  [
+    'wallet-api2 access token',
+    (text) => /(?<![A-Za-z0-9])pxt_[A-Za-z0-9_-]{8,}/.test(text)
+  ],
   [
     'a fixture secret',
     (text) => SUITE_SECRETS.some((secret) => text.includes(secret))

@@ -32,6 +32,8 @@ export interface FetchedText {
   retryAfter?: string
   /** The `Deprecation` header, when the response has one. */
   deprecation?: string
+  /** The `WWW-Authenticate` header of a `401`, when the response has one. */
+  wwwAuthenticate?: string
   /**
    * The URL that answered: the last one after followed redirects (`response.url`), or the
    * requested URL when fetch reports none.
@@ -68,6 +70,13 @@ export interface FetchTextOptions {
    * already. Only the final URL is seen: fetch does not show the hops in between.
    */
   followRedirects?: boolean
+  /**
+   * Send with `redirect: 'error'`, so fetch itself refuses any redirect before a hop is
+   * made. For requests that carry a long-lived secret (a wallet-api2 access key): with
+   * `'manual'` a non-Node fetch could still show the redirect to the page. Ignored with
+   * `followRedirects`.
+   */
+  rejectRedirects?: boolean
   /**
    * The largest body read, in bytes. A larger 2xx answer throws a `ResponseTooLargeError`;
    * a non-2xx answer is cut at `MAX_ERROR_BODY_BYTES`, or at `maxBodyBytes` when that is
@@ -337,7 +346,12 @@ async function request<T>(
     signal: AbortSignal
   ) => Promise<T>
 ): Promise<T> {
-  const { timeoutMs, signal, followRedirects = false } = options
+  const {
+    timeoutMs,
+    signal,
+    followRedirects = false,
+    rejectRedirects = false
+  } = options
 
   if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs < 0))
     throw new RangeError(
@@ -365,7 +379,11 @@ async function request<T>(
   try {
     const response = await fetchImpl(url, {
       ...init,
-      redirect: followRedirects ? 'follow' : 'manual',
+      redirect: followRedirects
+        ? 'follow'
+        : rejectRedirects
+          ? 'error'
+          : 'manual',
       signal: requestSignal
     })
     const finalUrl = await assertRedirectRule(response, url, followRedirects)
@@ -409,6 +427,10 @@ async function readAnswer(
   const body = await readBoundedText(response, maxBytes, signal, overflow)
   const retryAfter = response.headers?.get?.('retry-after') ?? undefined
   const deprecation = response.headers?.get?.('deprecation') ?? undefined
+  const wwwAuthenticate =
+    response.status === 401
+      ? (response.headers?.get?.('www-authenticate') ?? undefined)
+      : undefined
 
   return {
     ok: response.ok,
@@ -417,7 +439,8 @@ async function readAnswer(
     body,
     url,
     ...(retryAfter ? { retryAfter } : {}),
-    ...(deprecation ? { deprecation } : {})
+    ...(deprecation ? { deprecation } : {}),
+    ...(wwwAuthenticate ? { wwwAuthenticate } : {})
   }
 }
 
