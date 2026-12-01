@@ -126,12 +126,14 @@ export const OUT_OF_SCOPE_CODES: ReadonlySet<string> = new Set([
   'credential_not_in_scope',
   'consumer_required',
   'consumer_mismatch',
+  'consumer_binding_required',
   'did_web_holder_disabled',
   'holder_key_mismatch',
   'presentation_budget_exhausted',
   'ddo_signing_disabled',
   'ddo_publisher_mismatch',
   'ddo_shape_invalid',
+  'ddo_address_proof_invalid',
   // nautilus
   'wallet_mismatch'
 ])
@@ -195,6 +197,12 @@ export function defaultHint(code: string): string | undefined {
     case 'wallet_not_in_scope':
     case 'wallet_mismatch':
       return "Developer: pass the walletId or address of a wallet in the key's scope (check() lists it)."
+    case 'consumer_binding_required':
+      return 'Admin: allow unbound requests on the key, or the node operator adds transaction_data.'
+    case 'ddo_address_proof_invalid':
+      return "Developer: sign with the wallet's address, the same account that publishes."
+    case 'did_web_holder_disabled':
+      return 'Admin: turn on "present as the organisation" for the key (Wallet UI → Access keys); developer: or use a DID of the wallet that is not the organisation\'s did:web.'
     case 'consumer_mismatch':
       return "Developer: order with the key's address (the signer of the order must be the address the token acts from), or pass that address."
     case 'invalid_scope':

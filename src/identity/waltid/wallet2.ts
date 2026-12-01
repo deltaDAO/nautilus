@@ -170,6 +170,12 @@ export interface AccessKeyAccount {
   presentAsOrg: boolean
   /** Whether the key may sign DDOs (scope `sign_ddo`). */
   ddoSigning: boolean
+  /**
+   * Whether the key may answer presentation requests that are not bound to a consumer
+   * address (no `transaction_data` with `consumer_address`). Off: wallet-api2 refuses them
+   * with `consumer_binding_required`. `false` when wallet-api2 does not send it.
+   */
+  unboundRequests: boolean
   /** The wallet key and DID to sign DDOs with, when `ddoSigning` is on. */
   signing?: { keyId: string; did: string }
 }
@@ -727,6 +733,7 @@ function readAccount(data: unknown): AccessKeyAccount | undefined {
     credentialIds: stringArray(data.credentialIds),
     presentAsOrg: data.presentAsOrg === true,
     ddoSigning: data.ddoSigning === true,
+    unboundRequests: data.unboundRequests === true,
     ...(signing?.keyId && signing.did
       ? { signing: { keyId: signing.keyId, did: signing.did } }
       : {})

@@ -170,6 +170,7 @@ export interface KeyScope {
   credentialIds: string[]
   presentAsOrg: boolean
   ddoSigning: boolean
+  unboundRequests: boolean
   signing?: { keyId: string; did: string }
 }
 
@@ -207,6 +208,7 @@ export function mockGateway(options: GatewayOptions = {}) {
     credentialIds: ['cred-1'],
     presentAsOrg: false,
     ddoSigning: false,
+    unboundRequests: false,
     ...options.scope
   }
   const keys = new Map<string, { id: string; state?: string }>([
@@ -459,6 +461,7 @@ export function mockGateway(options: GatewayOptions = {}) {
           credentialIds: scope.credentialIds,
           presentAsOrg: scope.presentAsOrg,
           ddoSigning: scope.ddoSigning,
+          unboundRequests: scope.unboundRequests,
           ...(scope.ddoSigning
             ? { signing: scope.signing ?? { keyId: 'key-1', did: ISSUER } }
             : {})
