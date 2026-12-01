@@ -67,9 +67,14 @@ ocean.js ships contract addresses for a set of chains, including Pontus-X devnet
 and OP Sepolia (11155420), so `oceanNodeUri` is usually all you pass. On a chain it does not
 know, pass the addresses in `config` too — see [Custom Configuration](/docs/guides/config).
 
-nautilus works with
+:::warning
+nautilus 2.0.0-beta.4 does not work with
 [OceanProtocolEnterprise ocean-node](https://github.com/OceanProtocolEnterprise/ocean-node)
-4.2.x. For access to the deltaDAO test environment, or to have your own ocean-node run as a
+and its SSI stack. If your nodes run that ocean-node, stay on `2.0.0-beta.3`. See
+[Upgrading to 2.0.0-beta.4](/docs/migration#upgrading-to-200-beta4).
+:::
+
+For access to the deltaDAO test environment, or to have your own ocean-node run as a
 service, contact deltaDAO at [delta-dao.com/contact](https://delta-dao.com/contact) or
 [contact@delta-dao.com](mailto:contact@delta-dao.com).
 

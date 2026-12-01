@@ -15,6 +15,19 @@ New to nautilus rather than upgrading? Start with
 [Getting Started](/docs/getting-started) instead — this page assumes you know v1.
 :::
 
+## Upgrading to 2.0.0-beta.4
+
+:::warning
+2.0.0-beta.4 breaks compatibility with
+[OceanProtocolEnterprise ocean-node](https://github.com/OceanProtocolEnterprise/ocean-node)
+and its SSI stack. Do not upgrade a project that consumes from or publishes to those nodes.
+Pin `2.0.0-beta.3` instead:
+
+```bash
+npm install @deltadao/nautilus@2.0.0-beta.3
+```
+:::
+
 ## ocean.js 10 and ddo-js 1.1
 
 nautilus now depends on `@oceanprotocol/lib` 10.1.0 and `@oceanprotocol/ddo-js` 1.1.0, and

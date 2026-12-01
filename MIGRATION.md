@@ -6,6 +6,14 @@ Provider, and DDO v5 instead of v4.1.0.
 
 This is a call-by-call map. If something is not listed, it did not change.
 
+## Upgrading to 2.0.0-beta.4
+
+> [!WARNING]
+> 2.0.0-beta.4 breaks compatibility with
+> [OceanProtocolEnterprise ocean-node](https://github.com/OceanProtocolEnterprise/ocean-node)
+> and its SSI stack. Do not upgrade a project that consumes from or publishes to those nodes.
+> Pin `2.0.0-beta.3` instead (`npm install @deltadao/nautilus@2.0.0-beta.3`).
+
 ## ocean.js 10 and ddo-js 1.1
 
 nautilus now depends on `@oceanprotocol/lib` 10.1.0 and `@oceanprotocol/ddo-js` 1.1.0, and
