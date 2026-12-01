@@ -273,6 +273,23 @@ describe('AccessKeyTokenSource: caching and single flight', () => {
     expect(await tokens.getToken()).not.to.equal(first)
   })
 
+  it('keeps a still valid token while the gateway answers 503 unavailable (wallet-api2 unreachable)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    let fail = false
+    const gateway = mockGateway({
+      handle: (call) =>
+        fail && call.path === 'auth/access-key/token'
+          ? oauthRefusal('unavailable', 503)
+          : undefined
+    })
+    const tokens = source(gateway)
+    const first = await tokens.getToken()
+    fail = true
+    vi.setSystemTime(Date.now() + 575_000)
+    expect(await tokens.getToken()).to.equal(first)
+    expect(tokenCalls(gateway)).to.equal(2)
+  })
+
   it('invalidate() forgets only the current token', async () => {
     const gateway = mockGateway()
     const tokens = source(gateway)

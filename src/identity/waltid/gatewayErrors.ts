@@ -143,6 +143,8 @@ export const OUT_OF_SCOPE_CODES: ReadonlySet<string> = new Set([
 export const TRANSIENT_CODES: ReadonlySet<string> = new Set([
   'rate_limited',
   'access_keys_unavailable',
+  // the gateway: wallet-api2 unreachable or a broken answer (503 or 502)
+  'unavailable',
   'gateway_unreachable',
   'network_error',
   'signer_failed',
@@ -223,6 +225,8 @@ export function defaultHint(code: string): string | undefined {
       return 'Developer: wait for Retry-After seconds before the next call; share one token source per process.'
     case 'access_keys_unavailable':
       return 'Operator: wallet-api2 cannot issue tokens right now (feature off or misconfigured); try again later.'
+    case 'unavailable':
+      return "Operator: the wallet UI's API gateway could not reach wallet-api2 or is not configured (API_GATEWAY_SECRET_FILE, X-Forwarded-For); try again later."
     case 'token_invalid':
     case 'token_expired':
       return 'nautilus requests a new token once by itself; if this persists, an admin may have narrowed or rotated the key.'
