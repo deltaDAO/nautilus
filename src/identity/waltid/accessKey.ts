@@ -354,6 +354,8 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
   #address?: string
   /** An address to act from that the caller did not pin (the consumer). */
   #preferredAddress?: string
+  /** This source was made by `forAddress` for a consumer. */
+  #forConsumer = false
   #session?: Session
   #pending?: Promise<Session>
   /** The address the pending request asks for, so a request for another one is not joined. */
@@ -556,6 +558,7 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
 
   /** Whether the address tokens are asked for came from `preferAddress`. @internal */
   get addressPreferred(): boolean {
+    if (this.#forConsumer) return true
     return (
       this.#preferredAddress !== undefined &&
       this.#walletId === undefined &&
@@ -590,6 +593,7 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
       address
     })
     source.#shared = this.#shared
+    source.#forConsumer = true
     this.#byAddress.set(id, source)
     if (this.#byAddress.size > MAX_ADDRESS_SOURCES) {
       const [oldest, dropped] = this.#byAddress.entries().next().value as [
