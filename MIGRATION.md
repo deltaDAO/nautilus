@@ -90,6 +90,11 @@ The gateway is the wallet UI's URL plus `/api/gateway`, not the wallet-api2 URL.
 copied token from the pipeline's secrets. The docs guide "Use an access key in scripts, CI
 and MCP" covers setup, CI and MCP servers.
 
+To publish with a DID issuer over an access key, pass the chain signer that publishes to
+`WalletApi2VcSigner.withAccessKey({ signer, … })` or `fromEnv({ signer, … })`. It signs the DDO
+address proof that wallet-api2 requires, and its address must be the address of the key's
+wallet.
+
 `CredentialPresentationReason` gains `access-key` and `out-of-scope`. An exhaustive `switch`
 over it needs two more cases. The address sign-in (`withAddressSignIn`, `AddressSignIn`, the
 reasons `sign-in` and `not-permitted`) was never released and is gone; access keys replace it.

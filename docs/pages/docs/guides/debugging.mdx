@@ -150,11 +150,13 @@ which step failed. With [`WalletApi2CredentialProvider`](/docs/api/identity/Wall
 | `wallet-failed` | wallet-api2 failed. |
 | `verifier-rejected` | The verifier refused the presentation. nautilus then reads `ssiStatus` and, when it names failed checks, throws a `PolicyDeniedError` with this error as `cause`. |
 | `access-key` | The [access key](/docs/guides/access-keys) could not get a token, or the gateway refused its token. `details.code` says why (`invalid_client`, `key_revoked`, `ip_not_allowed`, …), and `details.hint` says who fixes it. |
-| `out-of-scope` | The access key's scope does not allow this (`credential_not_in_scope`, `consumer_mismatch`, `verifier_unsigned_request`, …). An organisation admin changes the key. |
+| `out-of-scope` | The access key's scope does not allow this (`credential_not_in_scope`, `consumer_mismatch`, `consumer_binding_required`, `verifier_unsigned_request`, …). An organisation admin changes the key. |
 
 The guide's [error table](/docs/guides/access-keys#errors) lists every access-key code with
-its cause and who fixes it. nautilus prints no access keys (`pxk_…`), access tokens (`pxt_…`)
-or DPoP proofs at any `NAUTILUS_DEBUG` level.
+its cause and who fixes it, and [Retries](/docs/guides/access-keys#retries) lists the refusals
+the token source answers from memory. nautilus prints no access keys (`pxk_…`), access tokens
+(`pxt_…`) or DPoP proofs at any `NAUTILUS_DEBUG` level, also when a logged body escapes them
+(`pxk\u005f…`, `pxk%5F…`).
 
 ### Too many pending sessions
 

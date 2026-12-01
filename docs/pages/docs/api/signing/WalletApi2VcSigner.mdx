@@ -35,36 +35,65 @@ const methods = new Map(Object.entries(trustedMethods))
 const ddoSigner = WalletApi2VcSigner.withAccessKey({ // [!code focus]
   gateway: 'https://wallet.example.org/api/gateway', // [!code focus]
   accessKey: process.env.PONTUSX_ACCESS_KEY as string, // [!code focus]
-  signer, // its address picks the key's wallet // [!code focus]
+  signer, // signs the DDO address proof // [!code focus]
   resolveVerificationKey: (kid) => methods.get(kid) // [!code focus]
 }) // [!code focus]
 
 const nautilus = await Nautilus.create(signer, { config, credentials, ddoSigner })
 ```
 
-`WalletApi2VcSigner.fromEnv({ resolveVerificationKey, … })` reads the key and the wallet UI
-from the environment, as the provider does.
+`WalletApi2VcSigner.fromEnv({ signer, resolveVerificationKey, … })` reads the key and the
+wallet UI from the environment, as the provider does.
 
 The signer makes its own [`AccessKeyTokenSource`](/docs/api/identity/AccessKeyTokenSource)
 with the scope `sign_ddo` (`ddoSigner.tokenSource`), so the presenting token never carries it.
 Publish and edit call `getIssuer()` before minting. It asks `GET auth/account` whether the key
 may sign DDOs, and takes the wallet key and DID from the answer's `signing` identity. You do
-not need to look them up. Signing as the organisation's did:web needs "present as the
-organisation" on the key, unless that DID is the key's own signing DID.
+not need to look them up. Signing as a did:web needs "present as the organisation" on the key,
+also when that did:web is the key's own signing DID, because wallet-api2 refuses it otherwise.
+`getIssuer()` also checks that `signer` is the address of the token's wallet. Each of these
+fails before publish mints an NFT.
+
+## The DDO address proof
+
+With an access token, wallet-api2 signs only a DDO that the token's own address approved. With
+each signing request the signer sends `addressProof: { message, signature }`, an EIP-191
+`personal_sign` by `signer` of this text:
+
+```text
+Pontus-X DDO signing v1
+chainId: <credentialSubject.chainId>
+did: <the asset DID, the DDO's id>
+payloadSha256: <hex SHA-256 of the DDO credential's JSON text, as sent>
+issuedAt: <ISO-8601 UTC, seconds>
+```
+
+Each entry of `additionalDdos` gets one more proof in `additionalProofs`, in the same order.
+Its `payloadSha256` is the SHA-256 of that entry's JSON text, and `chainId` and `did` are the
+asset's. The proofs travel as top-level members after the DDO's own, and wallet-api2 removes
+them before it checks and signs the DDO. It checks the signer, `chainId`, `did`,
+`payloadSha256`, that `issuedAt` is within 5 minutes, and the number and order of the
+additional proofs. Otherwise it answers `ddo_address_proof_invalid`.
+
+`ddoAddressProofMessage({ chainId, did, payloadSha256, issuedAt })` builds the text, for code
+that checks a proof.
 
 ## Options of `withAccessKey`
 
 | Option | Type | Purpose |
 | --- | --- | --- |
 | `gateway`, `accessKey` or `accessKeyFile`, `walletId`, `address`, `organization`, `actor`, `resource`, `dpopSigner`, `allowInsecureTransport`, `timeoutMs`, `fetchImpl` | | The same as for [`AccessKeyTokenSource`](/docs/api/identity/AccessKeyTokenSource). |
-| `signer` | `Signer` | The chain signer that publishes. Its address picks the key's wallet when you give neither `address` nor `walletId`. wallet-api2 signs a DDO only for the token's address. |
+| `signer` | `Signer` | Required with an access key. The chain signer that publishes. It signs the DDO address proof, and its address must be the address of the token's wallet. When you give neither `address` nor `walletId`, its address also picks the key's wallet. |
 | `keyId` | `string` | Defaults to `signing.keyId` from `auth/account`. |
 | `issuer` | `string` | Defaults to `signing.did` from `auth/account`. |
 | `resolveVerificationKey` | Function | Required. Return the trusted public JWK that the issuer authorised for this exact verification method DID URL, or `undefined` for an unknown or unauthorised method. Throw or reject if the lookup fails. |
 
-`new WalletApi2VcSigner({ tokenSource, keyId?, issuer?, resolveVerificationKey, walletId?, walletApi?, … })`
-takes any `WalletApi2TokenSource`. With a source that cannot tell its signing identity, such as
-a Hanko token, you must pass `keyId`, `issuer` and `walletApi`.
+`new WalletApi2VcSigner({ tokenSource, signer?, keyId?, issuer?, resolveVerificationKey, walletId?, walletApi?, … })`
+takes any `WalletApi2TokenSource`. A source with `check()` (an access key) needs `signer`, and
+the signer sends the address proof. With a source that cannot tell its signing identity, such
+as a Hanko token, you must pass `keyId`, `issuer` and `walletApi`, and the signer sends no
+proof. Without `walletId`, the signer uses the token source's wallet, or else the wallet that
+`auth/account` names.
 
 ## The document it signs
 
@@ -75,7 +104,8 @@ and `additionalDdos`, and in `credentialSubject` only `chainId`, `nftAddress`, `
 signer adds no `iss`, `sub` or `jti`.
 
 `prepareDocument(ddo)` returns the DDO in that shape. It leaves out `credentialSubject.id`,
-`credentialSubject.version` and indexer fields. `publish()` and `edit()` call it before they
+`credentialSubject.version` and indexer fields, and sets `type` to `['VerifiableCredential']`,
+the type `sign()` sends. `publish()` and `edit()` call it before they
 validate, so they validate, sign and return (in `PublishResponse.ddo`) the same document.
 `sign()` refuses a DDO with other fields before sending it.
 
@@ -98,10 +128,11 @@ Every error is a `WaltIdWalletError` with `code` and a `hint` that says who fixe
 | `invalid_scope` | The token endpoint refused the token request because the key lacks the action. |
 | `not_a_ddo` | The DDO has fields wallet-api2 does not sign. The signer refuses it before sending anything. Call `prepareDocument()` first. |
 | `ddo_publisher_mismatch`, `ddo_shape_invalid` | wallet-api2's DDO gate refused the DDO. |
+| `ddo_address_proof_invalid` | wallet-api2 refused the address proof: it is missing, another address signed it, it names another DDO, chain or payload, or it is older than 5 minutes. Sign with the wallet's address, the same account that publishes. |
 | `issuer_mismatch` | The DDO declares another issuer than the signer's. |
-| `did_web_holder_disabled` | The issuer is the organisation's did:web, and "present as the organisation" is off for the key. |
+| `did_web_holder_disabled` | The issuer is a did:web (the key's default DID included), and "present as the organisation" is off for the key. |
 | `wallet_mismatch` | `walletId` is not the token's wallet. |
-| `signer_failed` | The chain signer could not give its address. |
+| `signer_failed` | `signer` is missing, could not give its address or sign the proof, or is not the address of the token's wallet. The signer finds this before publish mints anything. |
 | `verification_key_lookup_failed` | The key lookup threw or rejected. |
 | `signature_invalid` | The answer is not a JWS that nautilus accepts. nautilus refuses a header with members other than `alg`, `kid` and `typ` (no `crit`, `b64`, `jwk`), and an algorithm that is not a JOSE signature algorithm (`none`, `HS256`). It also refuses a `kid` outside the issuer's DID document, a payload with a duplicate key or other than the posted credential, and a header and signature over `JWS_SIGNING_ALLOWANCE`. |
 | No `code`, `status` 400 or 404 | wallet-api2 refused the request itself ("Key not found"). The hint says to check `keyId`, `walletId` and the issuer. |
