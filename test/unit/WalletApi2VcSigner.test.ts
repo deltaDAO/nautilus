@@ -1,28 +1,41 @@
 import { generateKeyPairSync, sign } from 'node:crypto'
+import { verifyMessage } from 'ethers'
 import type { JWK } from 'jose'
 import { describe, expect, it, vi } from 'vitest'
 import { assertValid } from '../../src/ddo/index.js'
 import { AccessKeyTokenSource } from '../../src/identity/waltid/accessKey.js'
+import { defaultHint } from '../../src/identity/waltid/gatewayErrors.js'
 import { assertSignedDdo } from '../../src/publish/envelope.js'
-import { WalletApi2VcSigner } from '../../src/signing/walletApi2.js'
+import { decodeCredential } from '../../src/signing/vc.js'
+import {
+  ddoAddressProofMessage,
+  WalletApi2VcSigner
+} from '../../src/signing/walletApi2.js'
 import { getAssetFixture } from '../fixtures/Asset.js'
 import {
   ACCESS_KEY,
   ADDRESS,
+  addressProofProblem,
   b64url,
   type Call,
   signer as chainSigner,
+  ddoPayload,
   GATEWAY,
   type GatewayOptions,
   ISSUER,
   mockGateway,
   OTHER_ADDRESS,
+  paths,
   refusal
 } from '../mocks/apiGateway.js'
 
 /** A key that may present and sign DDOs. */
 const SIGNING: GatewayOptions = {
-  scope: { actions: ['present', 'sign_ddo'], ddoSigning: true }
+  scope: {
+    actions: ['present', 'sign_ddo'],
+    ddoSigning: true,
+    presentAsOrg: true
+  }
 }
 
 function signingGateway(options: GatewayOptions = {}) {
@@ -52,6 +65,7 @@ describe('WalletApi2VcSigner', () => {
       accessKey: ACCESS_KEY,
       resolveVerificationKey: gateway.resolveVerificationKey,
       fetchImpl: gateway.fetchImpl,
+      signer: chainSigner(),
       ...extra
     })
   }
@@ -86,7 +100,12 @@ describe('WalletApi2VcSigner', () => {
       call.path.endsWith('/sign')
     ) as Call
     expect(sign.path).to.equal('wallet/w-key/keys/key-1/sign')
-    const body = JSON.parse(sign.body)
+    const posted = JSON.parse(sign.body)
+    // The address proof travels next to the DDO, which wallet-api2 signs without it
+    expect(posted.addressProof).to.have.keys('message', 'signature')
+    expect(posted).not.to.have.property('additionalProofs')
+    expect(addressProofProblem(sign.body, ADDRESS)).to.equal(undefined)
+    const body = JSON.parse(ddoPayload(sign.body))
     expect(
       Object.keys(body).every((key) =>
         [
@@ -119,7 +138,7 @@ describe('WalletApi2VcSigner', () => {
     const gateway = signingGateway({
       handle: (call) => {
         if (!call.path.endsWith('/sign')) return undefined
-        const input = `${b64url(JSON.stringify({ alg: 'ES256K', kid }))}.${b64url(call.body)}`
+        const input = `${b64url(JSON.stringify({ alg: 'ES256K', kid }))}.${b64url(ddoPayload(call.body))}`
         const signature = sign('sha256', Buffer.from(input), {
           key: privateKey,
           dsaEncoding: 'ieee-p1363'
@@ -196,13 +215,28 @@ describe('WalletApi2VcSigner', () => {
       )
     }
 
-    // An explicit did:web issuer other than the key's needs present-as-org
+    // Any did:web issuer needs present-as-org, an explicit one and the key's own default
+    // alike (wallet-api2 refuses both), before anything is minted
     const asOrg = signingGateway({
-      scope: { signing: { keyId: 'k', did: 'did:jwk:wallet' } }
+      scope: {
+        presentAsOrg: false,
+        signing: { keyId: 'k', did: 'did:jwk:wallet' }
+      }
     })
     await expect(
       vcSigner(asOrg, { issuer: ISSUER }).getIssuer()
     ).rejects.toMatchObject({ code: 'did_web_holder_disabled' })
+    const defaultDidWeb = signingGateway({ scope: { presentAsOrg: false } })
+    const refused = await vcSigner(defaultDidWeb)
+      .getIssuer()
+      .catch((e) => e)
+    expect(refused.code).to.equal('did_web_holder_disabled')
+    expect(refused.hint).to.match(/present as the organisation/)
+    expect(defaultDidWeb.calls.some((c) => c.path.endsWith('/sign'))).to.equal(
+      false
+    )
+    // The wallet's own did:jwk needs no grant
+    expect(await vcSigner(asOrg).getIssuer()).to.equal('did:jwk:wallet')
   })
 
   it("picks the wallet of the chain signer's address, and codes a failing signer", async () => {
@@ -236,7 +270,8 @@ describe('WalletApi2VcSigner', () => {
         PONTUSX_WALLET_URL: 'https://wallet.test.invalid'
       },
       resolveVerificationKey: gateway.resolveVerificationKey,
-      fetchImpl: gateway.fetchImpl
+      fetchImpl: gateway.fetchImpl,
+      signer: chainSigner()
     })
     expect(signer.tokenSource).to.be.instanceOf(AccessKeyTokenSource)
     expect(signer.tokenSource.scopes).to.deep.equal(['sign_ddo'])
@@ -292,7 +327,7 @@ describe('WalletApi2VcSigner', () => {
       handle: (call) =>
         call.path.endsWith('/sign')
           ? new Response(
-              `${b64url(JSON.stringify({ alg: 'ES256', kid: 'did:web:evil.test#k' }))}.${b64url(call.body)}.c2ln`
+              `${b64url(JSON.stringify({ alg: 'ES256', kid: 'did:web:evil.test#k' }))}.${b64url(ddoPayload(call.body))}.c2ln`
             )
           : undefined
     })
@@ -324,7 +359,7 @@ describe('WalletApi2VcSigner', () => {
       handle: (call) =>
         call.path.endsWith('/sign')
           ? new Response(
-              `${b64url(JSON.stringify({ alg: 'ES256', kid: `${ISSUER}#k` }))}.${b64url(call.body)}.${'a'.repeat(2000)}`
+              `${b64url(JSON.stringify({ alg: 'ES256', kid: `${ISSUER}#k` }))}.${b64url(ddoPayload(call.body))}.${'a'.repeat(2000)}`
             )
           : undefined
     })
@@ -335,5 +370,182 @@ describe('WalletApi2VcSigner', () => {
           .catch((e) => e)
       ).message
     ).to.match(/more than the 1024/)
+  })
+
+  describe('DDO address proof', () => {
+    it('signs the proof with the chain signer, also when the wallet is pinned', async () => {
+      const gateway = signingGateway()
+      const signer = vcSigner(gateway, { walletId: 'w-key' })
+      const prepared = {
+        ...signer.prepareDocument(ddoFixture()),
+        issuer: ISSUER
+      } as Record<string, unknown>
+      await signer.sign(prepared)
+      const sign = gateway.calls.find((c) => c.path.endsWith('/sign')) as Call
+      const { addressProof } = JSON.parse(sign.body)
+      const lines = addressProof.message.split('\n')
+      expect(lines[0]).to.equal('Pontus-X DDO signing v1')
+      expect(lines[1]).to.equal(
+        `chainId: ${(prepared.credentialSubject as { chainId: number }).chainId}`
+      )
+      expect(lines[2]).to.equal(`did: ${prepared.id}`)
+      expect(lines[3]).to.match(/^payloadSha256: [0-9a-f]{64}$/)
+      expect(lines[4]).to.match(/^issuedAt: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/)
+      expect(
+        verifyMessage(addressProof.message, addressProof.signature)
+      ).to.equal(ADDRESS)
+      expect(gateway.problems).to.deep.equal([])
+      expect(
+        ddoAddressProofMessage({
+          chainId: 1,
+          did: 'did:ope:x',
+          payloadSha256: 'ab',
+          issuedAt: '2026-12-01T00:00:00Z'
+        })
+      ).to.equal(
+        'Pontus-X DDO signing v1\nchainId: 1\ndid: did:ope:x\npayloadSha256: ab\nissuedAt: 2026-12-01T00:00:00Z'
+      )
+    })
+
+    it('adds one proof per additional DDO, in order', async () => {
+      const gateway = signingGateway()
+      const signer = vcSigner(gateway)
+      const prepared = {
+        ...signer.prepareDocument(ddoFixture()),
+        issuer: ISSUER,
+        additionalDdos: [
+          { type: 'a', data: 'first' },
+          { type: 'b', data: 'second' }
+        ]
+      }
+      const { jwt } = await signer.sign(prepared)
+      const sign = gateway.calls.find((c) => c.path.endsWith('/sign')) as Call
+      const posted = JSON.parse(sign.body)
+      expect(posted.additionalProofs).to.have.length(2)
+      expect(gateway.problems).to.deep.equal([])
+      expect(() => assertSignedDdo(jwt, prepared)).not.to.throw()
+      // Proofs in the wrong order are refused by the gateway
+      const swapped = JSON.stringify({
+        ...posted,
+        additionalProofs: [...posted.additionalProofs].reverse()
+      })
+      expect(addressProofProblem(swapped, ADDRESS)).to.match(
+        /additionalProofs\[0\]/
+      )
+    })
+
+    it('fails locally with signer_failed before minting: no signer, or not the token address', async () => {
+      const gateway = signingGateway()
+      const none = vcSigner(gateway, { signer: undefined })
+      await expect(none.getIssuer()).rejects.toMatchObject({
+        code: 'signer_failed',
+        hint: expect.stringMatching(/pass signer/)
+      })
+      expect(paths(gateway)).to.deep.equal([])
+
+      // A pinned address whose wallet is not the chain signer's
+      const other = signingGateway({
+        scope: {
+          wallets: [{ walletId: 'w-key', address: OTHER_ADDRESS.toLowerCase() }]
+        }
+      })
+      const thrown = await vcSigner(other, { walletId: 'w-key' })
+        .getIssuer()
+        .catch((e) => e)
+      expect(thrown.code).to.equal('signer_failed')
+      expect(thrown.message).to.contain(
+        'is not the address of the access token'
+      )
+      expect(other.calls.some((c) => c.path.endsWith('/sign'))).to.equal(false)
+    })
+
+    it('the gateway refuses a missing or forged proof with ddo_address_proof_invalid', async () => {
+      for (const tamper of [
+        (body: Record<string, unknown>) => {
+          delete body.addressProof
+        },
+        (body: Record<string, unknown>) => {
+          body.addressProof = {
+            ...(body.addressProof as object),
+            signature: `0x${'11'.repeat(65)}`
+          }
+        },
+        (body: Record<string, unknown>) => {
+          ;(body.credentialSubject as Record<string, unknown>).chainId = 1
+        }
+      ]) {
+        const gateway = signingGateway()
+        const fetchImpl = (async (
+          input: string | URL | Request,
+          init?: RequestInit
+        ) => {
+          if (
+            String(input).endsWith('/sign') &&
+            typeof init?.body === 'string'
+          ) {
+            const body = JSON.parse(init.body)
+            tamper(body)
+            return gateway.fetchImpl(input, {
+              ...init,
+              body: JSON.stringify(body)
+            })
+          }
+          return gateway.fetchImpl(input, init)
+        }) as typeof fetch
+        const signer = vcSigner(gateway, { fetchImpl })
+        const prepared = {
+          ...signer.prepareDocument(ddoFixture()),
+          issuer: ISSUER
+        }
+        const thrown = await signer.sign(prepared).catch((e) => e)
+        expect(thrown.code).to.equal('ddo_address_proof_invalid')
+        expect(thrown.status).to.equal(403)
+        expect(defaultHint('ddo_address_proof_invalid')).to.equal(
+          "Developer: sign with the wallet's address, the same account that publishes."
+        )
+      }
+    })
+  })
+
+  it('takes the wallet from auth/account when a custom source does not name it', async () => {
+    const gateway = signingGateway()
+    const inner = new AccessKeyTokenSource({
+      gateway: GATEWAY,
+      accessKey: ACCESS_KEY,
+      scopes: ['sign_ddo'],
+      fetchImpl: gateway.fetchImpl
+    })
+    const custom = {
+      getToken: () => inner.getToken(),
+      invalidate: (token?: string) => inner.invalidate(token),
+      authorize: (request: { method: string; url: string }) =>
+        inner.authorize(request),
+      endpoint: GATEWAY,
+      scopes: ['sign_ddo'],
+      check: () => inner.check()
+    }
+    const signer = new WalletApi2VcSigner({
+      tokenSource: custom,
+      resolveVerificationKey: gateway.resolveVerificationKey,
+      signer: chainSigner(),
+      fetchImpl: gateway.fetchImpl
+    })
+    expect(await signer.getIssuer()).to.equal(ISSUER)
+    const prepared = { ...signer.prepareDocument(ddoFixture()), issuer: ISSUER }
+    await signer.sign(prepared)
+    expect(gateway.calls.at(-1)?.path).to.equal('wallet/w-key/keys/key-1/sign')
+  })
+
+  it('prepareDocument() writes the type sign() sends, so the returned DDO is the signed one', async () => {
+    const gateway = signingGateway()
+    const signer = vcSigner(gateway)
+    const prepared = signer.prepareDocument({
+      ...ddoFixture(),
+      type: 'VerifiableCredential'
+    })
+    expect(prepared.type).to.deep.equal(['VerifiableCredential'])
+    prepared.issuer = ISSUER
+    const { jwt } = await signer.sign(prepared)
+    expect(decodeCredential(jwt).type).to.deep.equal(prepared.type)
   })
 })

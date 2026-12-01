@@ -9,8 +9,21 @@
  * carries none of the JWT claims `iss`, `sub` and `jti` that the other signers add.
  * `credentialSubject` holds only the DDO's own fields. `prepareDocument` gives the publish
  * flow that shape before it validates, so the flow signs the document it validated.
+ *
+ * With an access token, wallet-api2 signs only a DDO that the token's own address approved:
+ * each request carries an EIP-191 address proof by the publisher, the chain signer whose
+ * address is the token's (contract "DDO address proof"). The proof message is
+ *
+ *   Pontus-X DDO signing v1
+ *   chainId: <credentialSubject.chainId>
+ *   did: <the DDO's id>
+ *   payloadSha256: <hex SHA-256 of the DDO credential's JSON text, as sent>
+ *   issuedAt: <ISO-8601 UTC, seconds>
+ *
+ * and every `additionalDdos` entry gets one more, in the same order, whose `payloadSha256`
+ * is the SHA-256 of that entry's JSON text.
  */
-import { createPublicKey, verify } from 'node:crypto'
+import { createHash, createPublicKey, verify } from 'node:crypto'
 import type { Signer } from 'ethers'
 import { compactVerify, type JWK } from 'jose'
 import {
@@ -22,6 +35,7 @@ import { WaltIdWalletError } from '../identity/waltid/client.js'
 import { defaultHint, quoteText } from '../identity/waltid/gatewayErrors.js'
 import {
   type AccessKeyAccount,
+  type DdoAddressProof,
   WalletApi2HttpClient,
   type WalletApi2TokenSource
 } from '../identity/waltid/wallet2.js'
@@ -103,6 +117,12 @@ export interface WalletApi2VcSignerOptions {
   ) => JWK | undefined | Promise<JWK | undefined>
   /** Defaults to the token's wallet. */
   walletId?: string
+  /**
+   * The chain signer that publishes. With an access key it is required: it signs the DDO
+   * address proof (EIP-191), and its address must be the token's address (the key's wallet).
+   * Without a pinned `walletId` or `address` its address also picks the key's wallet.
+   */
+  signer?: Signer
   /** Defaults to the token source's gateway (`tokenSource.endpoint`). */
   walletApi?: string
   allowInsecureTransport?: boolean
@@ -117,14 +137,8 @@ export type WalletApi2VcSignerAccessKeyOptions = Omit<
 > &
   Pick<
     WalletApi2VcSignerOptions,
-    'keyId' | 'issuer' | 'resolveVerificationKey'
-  > & {
-    /**
-     * The chain signer that publishes. Its address picks the key's wallet when `address`
-     * and `walletId` are not given; wallet-api2 signs a DDO only for the token's address.
-     */
-    signer?: Signer
-  }
+    'keyId' | 'issuer' | 'resolveVerificationKey' | 'signer'
+  >
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -190,6 +204,25 @@ function hasDuplicateKeys(text: string): boolean {
   return false
 }
 
+/**
+ * The text of a DDO address proof (contract "DDO address proof"): five lines joined by
+ * `\n`, without a trailing newline.
+ */
+export function ddoAddressProofMessage(fields: {
+  chainId: number
+  did: string
+  payloadSha256: string
+  issuedAt: string
+}): string {
+  return [
+    'Pontus-X DDO signing v1',
+    `chainId: ${fields.chainId}`,
+    `did: ${fields.did}`,
+    `payloadSha256: ${fields.payloadSha256}`,
+    `issuedAt: ${fields.issuedAt}`
+  ].join('\n')
+}
+
 /** The header members wallet-api2 writes; anything else (`crit`, `b64`, `jwk`) is refused. */
 const HEADER_MEMBERS = new Set(['alg', 'kid', 'typ'])
 
@@ -230,12 +263,11 @@ export class WalletApi2VcSigner implements DdoSigner {
       issuer,
       resolveVerificationKey,
       walletId,
+      signer,
       allowInsecureTransport: options.allowInsecureTransport,
       timeoutMs: options.timeoutMs,
       fetchImpl: options.fetchImpl
     })
-    if (signer && options.address === undefined && walletId === undefined)
-      vcSigner.#publisher = signer
     return vcSigner as WalletApi2VcSigner & {
       readonly tokenSource: AccessKeyTokenSource
     }
@@ -272,10 +304,16 @@ export class WalletApi2VcSigner implements DdoSigner {
   readonly tokenSource: WalletApi2VcSignerOptions['tokenSource']
   readonly #options: WalletApi2VcSignerOptions
   readonly #client: WalletApi2HttpClient
-  /** The chain signer whose address picks the wallet (`withAccessKey({ signer })`). */
-  #publisher?: Signer
+  /** The chain signer that signs the address proof and picks the wallet. */
+  readonly #publisher?: Signer
   /** The key id and issuer, once known (options, or `auth/account`). */
-  #identity?: { keyId: string; issuer: string; walletId?: string }
+  #identity?: {
+    keyId: string
+    issuer: string
+    walletId?: string
+    /** The token's address, which must sign the address proof. */
+    address?: string
+  }
 
   constructor(options: WalletApi2VcSignerOptions) {
     if (!options?.tokenSource)
@@ -304,8 +342,16 @@ export class WalletApi2VcSigner implements DdoSigner {
       throw new Error(
         'WalletApi2VcSigner needs walletApi for a token source that names no gateway.'
       )
+    if (
+      options.signer !== undefined &&
+      typeof options.signer?.getAddress !== 'function'
+    )
+      throw new Error(
+        'WalletApi2VcSigner: signer must be an ethers Signer (the chain signer that publishes).'
+      )
     this.tokenSource = options.tokenSource
     this.#options = options
+    this.#publisher = options.signer
     this.#client = new WalletApi2HttpClient({
       apiUrl: walletApi,
       token: options.tokenSource,
@@ -335,11 +381,52 @@ export class WalletApi2VcSigner implements DdoSigner {
 
   /**
    * Returns the issuer DID. With an access key, it also runs the pre-flight. It asks
-   * `GET auth/account` whether the key may sign DDOs, and with which wallet key and DID, so a
-   * key without that grant fails before publish mints anything.
+   * `GET auth/account` whether the key may sign DDOs, with which wallet key and DID, and as
+   * the organisation's did:web; and it checks that the chain signer is the token's address,
+   * which signs the address proof. So a key or a setup that cannot sign fails before publish
+   * mints anything.
    */
   async getIssuer(): Promise<string> {
     return (await this.identity()).issuer
+  }
+
+  /** The chain signer's address; a failing signer is `signer_failed`. */
+  private async publisherAddress(): Promise<string> {
+    const publisher = this.#publisher
+    if (!publisher)
+      throw new WaltIdWalletError(
+        'keys/sign',
+        'Signing with an access key needs the chain signer that publishes: it signs the DDO address proof.',
+        undefined,
+        {
+          code: 'signer_failed',
+          hint: 'Developer: pass signer (the chain signer that publishes) to WalletApi2VcSigner.withAccessKey or fromEnv.'
+        }
+      )
+    try {
+      return await publisher.getAddress()
+    } catch (error) {
+      throw new WaltIdWalletError(
+        'keys/sign',
+        `the chain signer could not give its address (${error instanceof Error ? sanitize(error.message, 200, null) : 'unknown error'})`,
+        undefined,
+        { code: 'signer_failed', hint: defaultHint('signer_failed') }
+      )
+    }
+  }
+
+  /** Refuses a chain signer that is not the token's address: its proof would be refused. */
+  private assertPublisher(publisher: string, address: string): void {
+    if (publisher.toLowerCase() !== address.toLowerCase())
+      throw new WaltIdWalletError(
+        'keys/sign',
+        `The chain signer ${sanitize(publisher, 42, null)} is not the address of the access token (${sanitize(address, 42, null)}); wallet-api2 accepts the DDO address proof only from the token's address.`,
+        undefined,
+        {
+          code: 'signer_failed',
+          hint: "Developer: publish with the wallet's address (the account the key's wallet belongs to), or pin that wallet's address."
+        }
+      )
   }
 
   /** The key id, issuer and wallet to sign with, checked against the key's grant. */
@@ -347,6 +434,7 @@ export class WalletApi2VcSigner implements DdoSigner {
     keyId: string
     issuer: string
     walletId?: string
+    address?: string
   }> {
     this.assertRequestedScope()
     const source = this.tokenSource
@@ -355,20 +443,8 @@ export class WalletApi2VcSigner implements DdoSigner {
       if (!identity) throw new Error('unreachable: identity without check()')
       return identity
     }
-    if (this.#publisher && source instanceof AccessKeyTokenSource) {
-      let address: string
-      try {
-        address = await this.#publisher.getAddress()
-      } catch (error) {
-        throw new WaltIdWalletError(
-          'keys/sign',
-          `the chain signer could not give its address (${error instanceof Error ? sanitize(error.message, 200, null) : 'unknown error'})`,
-          undefined,
-          { code: 'signer_failed', hint: defaultHint('signer_failed') }
-        )
-      }
-      source.preferAddress(address)
-    }
+    const publisher = await this.publisherAddress()
+    if (source instanceof AccessKeyTokenSource) source.preferAddress(publisher)
     const account = await source.check()
     if (!account.ddoSigning || !account.scopes.includes('sign_ddo'))
       throw this.scopeError(account.ddoSigning)
@@ -384,21 +460,20 @@ export class WalletApi2VcSigner implements DdoSigner {
           hint: 'Admin: check that the key may sign DDOs and that its wallet has a signing key; developer: or pass keyId and issuer.'
         }
       )
-    if (
-      issuer.startsWith('did:web:') &&
-      !account.presentAsOrg &&
-      issuer !== account.signing?.did
-    )
+    // wallet-api2 refuses every did:web issuer without "present as the organisation", the
+    // key's own default DID included.
+    if (issuer.startsWith('did:web:') && !account.presentAsOrg)
       throw new WaltIdWalletError(
         'keys/sign',
-        'Signing as the organisation requires "present as the organisation" on the access key.',
+        `Signing as ${sanitize(issuer, 200, null)} requires "present as the organisation" on the access key.`,
         undefined,
         {
           code: 'did_web_holder_disabled',
-          hint: 'Admin: turn on "present as the organisation" for the key (Wallet UI → Access keys).'
+          hint: defaultHint('did_web_holder_disabled')
         }
       )
-    const walletId = this.#options.walletId ?? source.walletId
+    const walletId =
+      this.#options.walletId ?? source.walletId ?? account.walletId
     if (walletId !== account.walletId)
       throw new WaltIdWalletError(
         'keys/sign',
@@ -406,7 +481,13 @@ export class WalletApi2VcSigner implements DdoSigner {
         undefined,
         { code: 'wallet_mismatch', hint: defaultHint('wallet_mismatch') }
       )
-    this.#identity = { keyId, issuer, walletId: account.walletId }
+    this.assertPublisher(publisher, account.address)
+    this.#identity = {
+      keyId,
+      issuer,
+      walletId: account.walletId,
+      address: account.address
+    }
     return this.#identity
   }
 
@@ -437,6 +518,8 @@ export class WalletApi2VcSigner implements DdoSigner {
     for (const key of WALLET_API2_DDO_FIELDS)
       if (Object.hasOwn(ddo, key) && ddo[key] !== undefined)
         shaped[key] = ddo[key]
+    // sign() sends this type; the document that is validated and returned has it too.
+    shaped.type = [...CREDENTIAL_TYPE]
     if (isPlainObject(ddo.credentialSubject)) {
       const subject: Record<string, unknown> = {}
       for (const key of WALLET_API2_DDO_SUBJECT_FIELDS)
@@ -513,9 +596,89 @@ export class WalletApi2VcSigner implements DdoSigner {
         { code: 'invalid_request', hint: 'Developer: pass walletId.' }
       )
 
-    const jws = await this.#client.signDdo(walletId, keyId, credential)
+    const proofs =
+      typeof this.tokenSource.check === 'function'
+        ? await this.addressProofs(credential, identity.address)
+        : undefined
+    const jws = await this.#client.signDdo(
+      walletId,
+      keyId,
+      credential,
+      undefined,
+      proofs
+    )
     await this.assertJws(jws, credential, issuer)
     return { jwt: jws, issuer }
+  }
+
+  /**
+   * The DDO address proof of `credential` and of each of its `additionalDdos`, signed by the
+   * chain signer (EIP-191), which must be the token's `address`.
+   */
+  private async addressProofs(
+    credential: Record<string, unknown>,
+    address: string | undefined
+  ): Promise<{
+    addressProof: DdoAddressProof
+    additionalProofs?: DdoAddressProof[]
+  }> {
+    const publisher = await this.publisherAddress()
+    if (address !== undefined) this.assertPublisher(publisher, address)
+    const subject = isPlainObject(credential.credentialSubject)
+      ? credential.credentialSubject
+      : {}
+    const chainId = subject.chainId
+    const did = credential.id
+    if (
+      typeof did !== 'string' ||
+      !did.startsWith('did:') ||
+      typeof chainId !== 'number' ||
+      !Number.isSafeInteger(chainId) ||
+      chainId <= 0
+    )
+      throw new WaltIdWalletError(
+        'keys/sign',
+        'The DDO needs its asset DID (id) and credentialSubject.chainId for the address proof.',
+        undefined,
+        {
+          code: 'not_a_ddo',
+          hint: 'Developer: sign through publish() or edit(), which set both.'
+        }
+      )
+    const issuedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
+    const proof = async (payload: string): Promise<DdoAddressProof> => {
+      const message = ddoAddressProofMessage({
+        chainId,
+        did,
+        payloadSha256: createHash('sha256')
+          .update(payload, 'utf8')
+          .digest('hex'),
+        issuedAt
+      })
+      let signature: string
+      try {
+        signature = await (this.#publisher as Signer).signMessage(message)
+      } catch (error) {
+        throw new WaltIdWalletError(
+          'keys/sign',
+          `the chain signer could not sign the DDO address proof (${error instanceof Error ? sanitize(error.message, 200, null) : 'unknown error'})`,
+          undefined,
+          { code: 'signer_failed', hint: defaultHint('signer_failed') }
+        )
+      }
+      return { message, signature }
+    }
+    const additional = Array.isArray(credential.additionalDdos)
+      ? credential.additionalDdos
+      : []
+    const addressProof = await proof(JSON.stringify(credential))
+    const additionalProofs: DdoAddressProof[] = []
+    for (const entry of additional)
+      additionalProofs.push(await proof(JSON.stringify(entry)))
+    return {
+      addressProof,
+      ...(additionalProofs.length ? { additionalProofs } : {})
+    }
   }
 
   /**

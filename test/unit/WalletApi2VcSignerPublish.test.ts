@@ -24,9 +24,11 @@ import {
 } from '../fixtures/Asset.js'
 import {
   ACCESS_KEY,
+  ddoPayload,
   GATEWAY,
   ISSUER,
-  mockGateway
+  mockGateway,
+  OTHER_ADDRESS
 } from '../mocks/apiGateway.js'
 import { createNodeMock } from '../mocks/node.js'
 
@@ -73,21 +75,38 @@ async function setup(
     walletId?: string
     resolverUnavailable?: boolean
     corruptSignature?: boolean
+    ddoSigning?: boolean
+    /** The chain signer is not the address of the key's wallet. */
+    otherPublisher?: boolean
   } = {}
 ) {
   const { publicKey, privateKey } = await generateKeyPair('ES256')
   const signed: string[] = []
+  const wallet = new Wallet(
+    '0x0123456789012345678901234567890123456789012345678901234567890123'
+  )
   const gateway = mockGateway({
     scope: {
+      wallets: [
+        {
+          walletId: 'w-key',
+          address: (options.otherPublisher
+            ? OTHER_ADDRESS
+            : wallet.address
+          ).toLowerCase()
+        }
+      ],
       actions: ['present', 'sign_ddo'],
-      ddoSigning: true,
+      ddoSigning: options.ddoSigning ?? true,
       presentAsOrg: options.presentAsOrg ?? true,
       signing: { keyId: 'key-1', did: 'did:jwk:wallet-key' }
     },
     handle: async (call) => {
       if (!call.path.endsWith('/sign')) return undefined
-      signed.push(call.body)
-      const jws = await new CompactSign(new TextEncoder().encode(call.body))
+      signed.push(ddoPayload(call.body))
+      const jws = await new CompactSign(
+        new TextEncoder().encode(ddoPayload(call.body))
+      )
         .setProtectedHeader({
           alg: 'ES256',
           typ: 'JWT',
@@ -110,6 +129,7 @@ async function setup(
     accessKey: ACCESS_KEY,
     walletId: options.walletId,
     issuer: ISSUER,
+    signer: wallet,
     resolveVerificationKey: async (kid) => {
       if (options.resolverUnavailable) throw new Error('DID resolver timed out')
       return kid === `${ISSUER}#key-1` ? exportJWK(publicKey) : undefined
@@ -117,9 +137,6 @@ async function setup(
     fetchImpl: gateway.fetchImpl as unknown as typeof fetch
   })
 
-  const wallet = new Wallet(
-    '0x0123456789012345678901234567890123456789012345678901234567890123'
-  )
   const signer = wallet.connect({
     getNetwork: async () => ({ chainId: BigInt(CHAIN_ID) })
   } as never)
@@ -203,7 +220,9 @@ function newAsset() {
 describe('publishing with WalletApi2VcSigner', () => {
   it.each([
     [{ presentAsOrg: false }, 'did_web_holder_disabled'],
-    [{ walletId: 'other-wallet' }, 'wallet_not_in_scope']
+    [{ walletId: 'other-wallet' }, 'wallet_not_in_scope'],
+    [{ ddoSigning: false }, 'ddo_signing_disabled'],
+    [{ otherPublisher: true, walletId: 'w-key' }, 'signer_failed']
   ] as const)('publish refuses %j before minting', async (options, code) => {
     const { nautilus, signed } = await setup(options)
     const asset = newAsset()

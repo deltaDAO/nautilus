@@ -9,7 +9,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { crc32 } from 'node:zlib'
-import { Wallet } from 'ethers'
+import { verifyMessage, Wallet } from 'ethers'
 import {
   CompactSign,
   calculateJwkThumbprint,
@@ -155,6 +155,75 @@ export function codeStatus(code: string): number {
   if (code === 'handle_evicted') return 410
   if (code === 'not_found') return 404
   return 403
+}
+
+/**
+ * The DDO a sign request asks to sign, as wallet-api2 reads it: the posted JSON without the
+ * address proofs (`addressProof`, `additionalProofs`), as JSON text. This is the payload the
+ * JWS signs and `payloadSha256` names.
+ */
+export function ddoPayload(body: string): string {
+  const { addressProof, additionalProofs, ...ddo } = JSON.parse(body)
+  return JSON.stringify(ddo)
+}
+
+const sha256hex = (text: string) =>
+  createHash('sha256').update(text, 'utf8').digest('hex')
+
+/**
+ * Why a sign request's address proofs fail the contract's checks ("DDO address proof"),
+ * written without the code under test; `undefined` when they pass. `address` is the
+ * token's address.
+ */
+export function addressProofProblem(
+  body: string,
+  address: string,
+  now = Date.now()
+): string | undefined {
+  let parsed: Record<string, unknown>
+  try {
+    parsed = JSON.parse(body)
+  } catch {
+    return 'not JSON'
+  }
+  const { addressProof, additionalProofs, ...ddo } = parsed
+  const subject = ddo.credentialSubject as Record<string, unknown> | undefined
+  const check = (proof: unknown, payload: string): string | undefined => {
+    const { message, signature } = (proof ?? {}) as Record<string, unknown>
+    if (typeof message !== 'string' || typeof signature !== 'string')
+      return 'no proof'
+    const match =
+      /^Pontus-X DDO signing v1\nchainId: (\d+)\ndid: (\S+)\npayloadSha256: ([0-9a-f]{64})\nissuedAt: (\S+)$/.exec(
+        message
+      )
+    if (!match) return 'message shape'
+    const [, chainId, did, digest, issuedAt] = match
+    if (Number(chainId) !== subject?.chainId) return 'chainId'
+    if (did !== ddo.id) return 'did'
+    if (digest !== sha256hex(payload)) return 'payloadSha256'
+    const at = Date.parse(issuedAt)
+    if (!/Z$/.test(issuedAt) || !Number.isFinite(at)) return 'issuedAt'
+    if (Math.abs(at - now) > 5 * 60_000) return 'issuedAt window'
+    let signer: string
+    try {
+      signer = verifyMessage(message, signature)
+    } catch {
+      return 'signature'
+    }
+    if (signer.toLowerCase() !== address.toLowerCase()) return 'signer'
+    return undefined
+  }
+  const main = check(addressProof, JSON.stringify(ddo))
+  if (main) return main
+  const additional = Array.isArray(ddo.additionalDdos) ? ddo.additionalDdos : []
+  const proofs = additionalProofs === undefined ? [] : additionalProofs
+  if (!Array.isArray(proofs) || proofs.length !== additional.length)
+    return 'additionalProofs count'
+  for (let i = 0; i < additional.length; i++) {
+    const problem = check(proofs[i], JSON.stringify(additional[i]))
+    if (problem) return `additionalProofs[${i}] ${problem}`
+  }
+  return undefined
 }
 
 export interface Call {
@@ -444,6 +513,17 @@ export function mockGateway(options: GatewayOptions = {}) {
       const wallet = /^wallet\/([^/]+)\//.exec(path)?.[1]
       if (wallet !== undefined && wallet !== live.wallet.walletId)
         return refusal('wallet_not_in_scope')
+      // The DDO address proof, checked as wallet-api2 does before anything else of the DDO
+      if (
+        /^wallet\/[^/]+\/keys\/[^/]+\/sign$/.test(path) &&
+        live.scopes.includes('sign_ddo')
+      ) {
+        const problem = addressProofProblem(call.body, live.wallet.address)
+        if (problem) {
+          problems.push(`address proof: ${problem}`)
+          return refusal('ddo_address_proof_invalid')
+        }
+      }
       const early = await options.handle?.(call, count)
       if (early) return early
 
@@ -503,7 +583,7 @@ export function mockGateway(options: GatewayOptions = {}) {
           return refusal('scope_not_enabled')
         if (!scope.ddoSigning) return refusal('ddo_signing_disabled')
         const signed = await new CompactSign(
-          new TextEncoder().encode(call.body)
+          new TextEncoder().encode(ddoPayload(call.body))
         )
           .setProtectedHeader({ typ: 'JWT', kid: signingMethod, alg: 'ES256' })
           .sign((await getSigningKeys()).privateKey)

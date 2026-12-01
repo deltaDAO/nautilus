@@ -181,6 +181,16 @@ export interface AccessKeyAccount {
 }
 
 /**
+ * The EIP-191 proof that the token's address approved a DDO for signing (contract "DDO
+ * address proof"): `message` is the text `WalletApi2VcSigner` builds, `signature` its
+ * `personal_sign` by the token's address.
+ */
+export interface DdoAddressProof {
+  message: string
+  signature: string
+}
+
+/**
  * Where `WalletApi2HttpClient` gets the authorization of each request.
  *
  * - The account's Hanko session JWT: pass a string or a function to `token`, or wrap it
@@ -463,18 +473,33 @@ export class WalletApi2HttpClient implements WalletApi2 {
   /**
    * Signs `credential` (a DDO credential) with the wallet key `keyId`
    * (`POST /wallet/{walletId}/keys/{keyId}/sign`); answers the compact JWS. With an access
-   * token this needs the scope `sign_ddo`.
+   * token this needs the scope `sign_ddo` and the DDO address proof: `proofs.addressProof`
+   * for the DDO and one `proofs.additionalProofs` entry per `additionalDdos` entry, in order
+   * (contract "DDO address proof"). They are sent as top-level members after the DDO's own,
+   * which wallet-api2 removes before it checks and signs the DDO.
    */
   async signDdo(
     walletId: string,
     keyId: string,
     credential: Record<string, unknown>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    proofs?: {
+      addressProof: DdoAddressProof
+      additionalProofs?: DdoAddressProof[]
+    }
   ): Promise<string> {
     const text = await this.request(
       `wallet/${this.segment(walletId, 'walletId')}/keys/${this.segment(keyId, 'keyId')}/sign`,
       'POST',
-      credential,
+      proofs
+        ? {
+            ...credential,
+            addressProof: proofs.addressProof,
+            ...(proofs.additionalProofs?.length
+              ? { additionalProofs: proofs.additionalProofs }
+              : {})
+          }
+        : credential,
       signal,
       { raw: true }
     )
