@@ -49,6 +49,11 @@ describe('access key format', () => {
       `pxk_abcdefghijklmnop…${ACCESS_KEY.slice(-4)}`
     )
     expect(parseAccessKey(`  ${ACCESS_KEY}\n`).keyId).to.equal(KEY_ID)
+    // "Last 4" is the end of the full key (checksum characters), as wallet-api2's last4 and
+    // the wallet UI show it, not the end of the secret
+    const secret = ACCESS_KEY.slice(21, 64)
+    expect(parsed.display.slice(-4)).to.equal(ACCESS_KEY.slice(-4))
+    expect(parsed.display).not.to.contain(secret.slice(-4))
   })
 
   it('names the problem, never the value', () => {

@@ -181,7 +181,10 @@ export function accessKeyChecksum(body: string): string {
 export interface ParsedAccessKey {
   /** The key's id, `ak_…`. It is not secret, and the Access keys page shows it. */
   keyId: string
-  /** `pxk_<id>…<last 4>`, as the wallet UI displays the key. */
+  /**
+   * `pxk_<id>…<last 4>`, as the wallet UI displays the key: the last 4 characters of the full
+   * key (checksum characters), the same as wallet-api2's `last4`.
+   */
   display: string
 }
 
