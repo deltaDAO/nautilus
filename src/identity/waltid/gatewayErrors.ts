@@ -107,7 +107,8 @@ export const ACCESS_KEY_CODES: ReadonlySet<string> = new Set([
   'access_key_missing',
   'access_key_malformed',
   'wrong_endpoint',
-  'organization_mismatch'
+  'organization_mismatch',
+  'dpop_signer_failed'
 ])
 
 /**
@@ -222,7 +223,9 @@ export function defaultHint(code: string): string | undefined {
     case 'signer_failed':
       return 'Developer: the chain signer could not give its address; check the signer (KMS, hardware wallet) and its provider.'
     case 'rate_limited':
-      return 'Developer: wait for Retry-After seconds before the next call; share one token source per process.'
+      return 'Developer: wait for Retry-After seconds before the next call (nautilus does not ask for a token before then); share one token source per process.'
+    case 'dpop_signer_failed':
+      return 'Operator: the DPoP signer (HSM or KMS) could not sign a proof; check the signer and its credentials.'
     case 'access_keys_unavailable':
       return 'Operator: wallet-api2 cannot issue tokens right now (feature off or misconfigured); try again later.'
     case 'unavailable':
@@ -257,6 +260,30 @@ export function timeoutOption(
       `${name} must be an integer from 1 to 2147483647 ms, got ${typeof value === 'number' ? value : typeof value}`
     )
   return value
+}
+
+/** The longest wait taken from `Retry-After`: one hour. */
+const MAX_RETRY_AFTER_SECONDS = 3600
+
+/**
+ * `Retry-After` in whole seconds from now: delay-seconds, or an HTTP-date (RFC 9110), capped
+ * at one hour. `undefined` for a missing or unreadable value.
+ *
+ * @internal
+ */
+export function retryAfterSeconds(
+  value: string | undefined,
+  now = Date.now()
+): number | undefined {
+  const header = value?.trim()
+  if (!header) return undefined
+  let seconds: number | undefined
+  if (/^\d{1,10}$/.test(header)) seconds = Number(header)
+  else if (/[a-z]/i.test(header) && Number.isFinite(Date.parse(header)))
+    seconds = Math.max(0, Math.ceil((Date.parse(header) - now) / 1000))
+  return seconds === undefined
+    ? undefined
+    : Math.min(seconds, MAX_RETRY_AFTER_SECONDS)
 }
 
 /** Error codes of a failed connection (DNS, TCP, TLS), as Node's fetch reports them in `cause`. */

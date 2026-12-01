@@ -356,6 +356,114 @@ describe('AccessKeyTokenSource: retry rules', () => {
     expect(tokenCalls(gateway)).to.equal(1)
   })
 
+  it('a coded 401 wins over WWW-Authenticate: dpop_required gets no new token', async () => {
+    for (const code of ['dpop_required', 'access_key_not_accepted_here']) {
+      const gateway = mockGateway({
+        handle: (call) =>
+          call.path === 'auth/account'
+            ? refusal(code, 401, {
+                'www-authenticate': 'DPoP error="invalid_token"'
+              })
+            : undefined
+      })
+      const tokens = source(gateway)
+      await expect(client(gateway, tokens).account()).rejects.toMatchObject({
+        code
+      })
+      expect(tokenCalls(gateway), code).to.equal(1)
+      expect(paths(gateway).filter((p) => p === 'auth/account')).to.have.length(
+        1
+      )
+    }
+  })
+
+  it('reads Retry-After of a wallet call as seconds or as an HTTP date', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    for (const [header, expected] of [
+      ['12', 12],
+      [new Date(Date.now() + 30_000).toUTCString(), 30],
+      ['soon', undefined]
+    ] as const) {
+      const gateway = mockGateway({
+        handle: (call) =>
+          call.path === 'auth/account'
+            ? refusal('rate_limited', 429, { 'retry-after': header })
+            : undefined
+      })
+      const error = await client(gateway, source(gateway))
+        .account()
+        .catch((e) => e)
+      expect(error.code).to.equal('rate_limited')
+      expect(error.retryAfter, header).to.equal(expected)
+    }
+  })
+
+  it('reads the authorization of a custom source in any letter case', async () => {
+    const gateway = mockGateway({
+      handle: (call, count) =>
+        call.path === 'auth/account' && count === 1
+          ? refusal('dpop_invalid')
+          : undefined
+    })
+    const inner = source(gateway)
+    const custom = {
+      getToken: () => inner.getToken(),
+      invalidate: (token?: string) => inner.invalidate(token),
+      endpoint: GATEWAY,
+      authorize: async (request: { method: string; url: string }) => {
+        const { token, headers } = await inner.authorize(request)
+        return {
+          token,
+          headers: Object.fromEntries(
+            Object.entries(headers).map(([name, value]) => [
+              name.toLowerCase(),
+              value
+            ])
+          )
+        }
+      }
+    }
+    const wallet = new WalletApi2HttpClient({
+      apiUrl: GATEWAY,
+      token: custom,
+      fetchImpl: gateway.fetchImpl
+    })
+    // dpop_invalid on a DPoP request: one retry with a fresh proof
+    const account = await wallet.account()
+    expect(account.keyId).to.equal(KEY_ID)
+    expect(paths(gateway).filter((p) => p === 'auth/account')).to.have.length(2)
+  })
+
+  it('a Bearer retry asks the source once and sends the token it got', async () => {
+    let issued = 0
+    const getToken = vi.fn(async () => `hanko-${++issued}`)
+    const seen: string[] = []
+    const fetchImpl = (async (
+      _input: string | URL | Request,
+      init?: RequestInit
+    ) => {
+      const authorization =
+        new Headers(init?.headers).get('authorization') ?? ''
+      seen.push(authorization)
+      return authorization === 'Bearer hanko-1'
+        ? json(401, { error: 'token_expired', message: 'expired' })
+        : json(200, {
+            kind: 'access-key',
+            keyId: KEY_ID,
+            walletId: 'w',
+            address: ADDRESS
+          })
+    }) as typeof fetch
+    const wallet = new WalletApi2HttpClient({
+      apiUrl: 'https://wallet-api.test.invalid',
+      token: { getToken, invalidate: () => undefined },
+      fetchImpl
+    })
+    await wallet.account()
+    expect(seen).to.deep.equal(['Bearer hanko-1', 'Bearer hanko-2'])
+    expect(getToken).toHaveBeenCalledTimes(2)
+  })
+
   it('never retries invalid_client or key_*, and does not send the key again', async () => {
     for (const code of [
       'invalid_client',
@@ -420,6 +528,317 @@ describe('AccessKeyTokenSource: retry rules', () => {
       .catch((e) => e)
     expect(error.code).to.equal('wrong_endpoint')
     expect(error.hint).to.match(/API_GATEWAY_ENABLED/)
+  })
+})
+
+describe('AccessKeyTokenSource: refusals answered from memory, Retry-After', () => {
+  it('does not send the key again after a refusal only an admin can lift, for a minute', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    for (const code of [
+      'ip_not_allowed',
+      'access_keys_not_allowed_for_organization',
+      'invalid_target',
+      'invalid_scope',
+      'key_suspended',
+      'key_disabled'
+    ]) {
+      let refuse = true
+      const gateway = mockGateway({
+        handle: (call) =>
+          refuse && call.path === 'auth/access-key/token'
+            ? oauthRefusal(code)
+            : undefined
+      })
+      const tokens = source(gateway)
+      const first = await tokens.getToken().catch((e) => e)
+      expect(first.code, code).to.equal(code)
+      for (let i = 0; i < 5; i++)
+        expect(await tokens.getToken().catch((e) => e)).to.equal(first)
+      expect(tokenCalls(gateway), code).to.equal(1)
+      // The admin fixed it: after the cool-down the key is sent again
+      refuse = false
+      vi.setSystemTime(Date.now() + 61_000)
+      expect(await tokens.getToken()).to.match(/^pxt_/)
+      expect(tokenCalls(gateway), code).to.equal(2)
+    }
+  })
+
+  it('check() asks again at once after key_suspended or key_disabled (L11)', async () => {
+    for (const code of ['key_suspended', 'key_disabled']) {
+      let refuse = true
+      const gateway = mockGateway({
+        handle: (call) =>
+          refuse && call.path === 'auth/access-key/token'
+            ? oauthRefusal(code)
+            : undefined
+      })
+      const tokens = source(gateway)
+      await expect(tokens.getToken()).rejects.toMatchObject({ code })
+      await expect(tokens.getToken()).rejects.toMatchObject({ code })
+      expect(tokenCalls(gateway)).to.equal(1)
+      refuse = false
+      const account = await tokens.check()
+      expect(account.keyId).to.equal(KEY_ID)
+      expect(tokenCalls(gateway)).to.equal(2)
+    }
+  })
+
+  it('keeps invalid_client, key_revoked and key_expired for good, also after check()', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const gateway = mockGateway({ keyState: 'key_revoked' })
+    const tokens = source(gateway)
+    await expect(tokens.getToken()).rejects.toMatchObject({
+      code: 'key_revoked'
+    })
+    vi.setSystemTime(Date.now() + 3_600_000)
+    await expect(tokens.check()).rejects.toMatchObject({
+      code: 'key_revoked'
+    })
+    expect(tokenCalls(gateway)).to.equal(1)
+  })
+
+  it('remembers a wallet refusal for the address asked for only', async () => {
+    const gateway = mockGateway()
+    const tokens = source(gateway)
+    tokens.preferAddress(OTHER_ADDRESS)
+    await expect(tokens.getToken()).rejects.toMatchObject({
+      code: 'wallet_not_in_scope'
+    })
+    await expect(tokens.getToken()).rejects.toMatchObject({
+      code: 'wallet_not_in_scope'
+    })
+    expect(tokenCalls(gateway)).to.equal(1)
+    // Another address is asked for at once
+    tokens.preferAddress(ADDRESS)
+    expect(await tokens.getToken()).to.match(/^pxt_/)
+    expect(tokenCalls(gateway)).to.equal(2)
+  })
+
+  it('a refusal shared by the sources of one key reaches the per-address sources', async () => {
+    const gateway = mockGateway({
+      handle: (call) =>
+        call.path === 'auth/access-key/token'
+          ? oauthRefusal('ip_not_allowed')
+          : undefined
+    })
+    const tokens = source(gateway)
+    await expect(tokens.forAddress(ADDRESS).getToken()).rejects.toMatchObject({
+      code: 'ip_not_allowed'
+    })
+    await expect(
+      tokens.forAddress(OTHER_ADDRESS).getToken()
+    ).rejects.toMatchObject({ code: 'ip_not_allowed' })
+    await expect(tokens.getToken()).rejects.toMatchObject({
+      code: 'ip_not_allowed'
+    })
+    expect(tokenCalls(gateway)).to.equal(1)
+  })
+
+  it('honours Retry-After (seconds or an HTTP date) before the next token request', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    for (const header of [
+      '60',
+      () => new Date(Date.now() + 60_000).toUTCString()
+    ]) {
+      let limited = true
+      const gateway = mockGateway({
+        handle: (call) =>
+          limited && call.path === 'auth/access-key/token'
+            ? oauthRefusal('rate_limited', 429, {
+                'retry-after': typeof header === 'string' ? header : header()
+              })
+            : undefined
+      })
+      const tokens = source(gateway)
+      const first = await tokens.getToken().catch((e) => e)
+      expect(first.code).to.equal('rate_limited')
+      expect(first.retryAfter).to.be.within(59, 60)
+      limited = false
+      vi.setSystemTime(Date.now() + 30_000)
+      await expect(tokens.getToken()).rejects.toMatchObject({
+        code: 'rate_limited'
+      })
+      expect(tokenCalls(gateway)).to.equal(1)
+      vi.setSystemTime(Date.now() + 31_000)
+      expect(await tokens.getToken()).to.match(/^pxt_/)
+      expect(tokenCalls(gateway)).to.equal(2)
+    }
+  })
+
+  it('a renewal that gets 429 keeps the working token until Retry-After, then renews', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    let limited = false
+    const gateway = mockGateway({
+      handle: (call) =>
+        limited && call.path === 'auth/access-key/token'
+          ? oauthRefusal('rate_limited', 429, { 'retry-after': '20' })
+          : undefined
+    })
+    const tokens = source(gateway)
+    const first = await tokens.getToken()
+    limited = true
+    vi.setSystemTime(Date.now() + 571_000)
+    expect(await tokens.getToken()).to.equal(first)
+    vi.setSystemTime(Date.now() + 10_000)
+    expect(await tokens.getToken()).to.equal(first)
+    expect(tokenCalls(gateway)).to.equal(2)
+    limited = false
+    vi.setSystemTime(Date.now() + 11_000)
+    expect(await tokens.getToken()).not.to.equal(first)
+    expect(tokenCalls(gateway)).to.equal(3)
+  })
+
+  it('backs off after a 429 without Retry-After, doubling per 429 in a row', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const gateway = mockGateway({
+      handle: (call) =>
+        call.path === 'auth/access-key/token'
+          ? new Response('<html>429</html>', { status: 429 })
+          : undefined
+    })
+    const tokens = source(gateway)
+    await expect(tokens.getToken()).rejects.toMatchObject({
+      code: 'rate_limited'
+    })
+    await expect(tokens.getToken()).rejects.toMatchObject({
+      code: 'rate_limited'
+    })
+    expect(tokenCalls(gateway)).to.equal(1)
+    vi.setSystemTime(Date.now() + 1_001)
+    await tokens.getToken().catch(() => undefined)
+    expect(tokenCalls(gateway)).to.equal(2)
+    vi.setSystemTime(Date.now() + 1_001)
+    await tokens.getToken().catch(() => undefined)
+    expect(tokenCalls(gateway)).to.equal(2)
+    vi.setSystemTime(Date.now() + 1_000)
+    await tokens.getToken().catch(() => undefined)
+    expect(tokenCalls(gateway)).to.equal(3)
+  })
+
+  it('revokes a token it refuses (wrong organisation, wallet or scope) and does not ask again at once', async () => {
+    const gateway = mockGateway()
+    const tokens = source(gateway, { organization: 'org-2' })
+    await expect(tokens.getToken()).rejects.toMatchObject({
+      code: 'organization_mismatch'
+    })
+    await vi.waitFor(() => expect(gateway.revoked).to.have.length(1))
+    expect(gateway.tokens.size).to.equal(0)
+    await expect(tokens.getToken()).rejects.toMatchObject({
+      code: 'organization_mismatch'
+    })
+    expect(tokenCalls(gateway)).to.equal(1)
+  })
+
+  it('keeps a token whose revocation failed and revokes it on the next revoke()', async () => {
+    let down = true
+    const gateway = mockGateway()
+    const fetchImpl = (async (
+      input: string | URL | Request,
+      init?: RequestInit
+    ) =>
+      down && String(input).endsWith('/auth/access-key/revoke')
+        ? json(503, { error: 'unavailable', message: 'wallet-api2 down' })
+        : gateway.fetchImpl(input, init)) as typeof fetch
+    const tokens = source(gateway, { fetchImpl })
+    const token = await tokens.getToken()
+    await expect(tokens.revoke()).rejects.toMatchObject({
+      code: 'unavailable'
+    })
+    expect(gateway.revoked).to.deep.equal([])
+    down = false
+    await tokens.revoke()
+    expect(gateway.revoked).to.deep.equal([token])
+    // Nothing left (the failed attempt never reached the mock)
+    await tokens.revoke()
+    expect(
+      gateway.calls.filter((c) => c.path === 'auth/access-key/revoke')
+    ).to.have.length(1)
+
+    // A cancelled revocation is kept too
+    const other = mockGateway()
+    const second = source(other)
+    const live = await second.getToken()
+    const controller = new AbortController()
+    controller.abort()
+    await expect(second.revoke(controller.signal)).rejects.toBeDefined()
+    await second.revoke()
+    expect(other.revoked).to.deep.equal([live])
+  })
+
+  it('a refused presentation keeps the token: the key is not sent again', async () => {
+    const gateway = mockGateway({
+      handle: (call) =>
+        call.path.endsWith('/preview-handle')
+          ? refusal('consumer_binding_required')
+          : undefined
+    })
+    const tokens = source(gateway)
+    const wallet = client(gateway, tokens)
+    for (let i = 0; i < 3; i++)
+      await expect(
+        wallet.previewPresentation('w-key', { requestUrl: 'openid4vp://x' })
+      ).rejects.toMatchObject({ code: 'consumer_binding_required' })
+    expect(tokenCalls(gateway)).to.equal(1)
+  })
+})
+
+describe('AccessKeyTokenSource: one token per address', () => {
+  it('forAddress() gives each address its own token, so concurrent callers do not mix them', async () => {
+    const gateway = mockGateway({
+      scope: {
+        wallets: [
+          { walletId: 'w-key', address: ADDRESS.toLowerCase() },
+          { walletId: 'w-other', address: OTHER_ADDRESS.toLowerCase() }
+        ]
+      }
+    })
+    const tokens = source(gateway)
+    const a = tokens.forAddress(ADDRESS)
+    const b = tokens.forAddress(OTHER_ADDRESS)
+    expect(tokens.forAddress(ADDRESS.toLowerCase())).to.equal(a)
+    const [ta, tb] = await Promise.all([a.getToken(), b.getToken()])
+    expect(ta).not.to.equal(tb)
+    expect(a.walletId).to.equal('w-key')
+    expect(b.walletId).to.equal('w-other')
+    expect(
+      gateway.tokenRequests.map((body) => body.get('address'))
+    ).to.have.members([ADDRESS, OTHER_ADDRESS])
+    // One DPoP key for the key's sources
+    const thumbprints = new Set(
+      await Promise.all(
+        gateway.proofs.map((proof) =>
+          calculateJwkThumbprint(
+            decodeProtectedHeader(proof).jwk as never,
+            'sha256'
+          )
+        )
+      )
+    )
+    expect(thumbprints.size).to.equal(1)
+    // revoke() on the source ends theirs too
+    await tokens.revoke()
+    expect(gateway.revoked).to.have.members([ta, tb])
+    // A pinned source answers itself
+    const pinned = source(gateway, { address: ADDRESS })
+    expect(pinned.forAddress(OTHER_ADDRESS)).to.equal(pinned)
+  })
+
+  it('a request under way for another address is not joined', async () => {
+    const gateway = mockGateway({
+      scope: {
+        wallets: [
+          { walletId: 'w-key', address: ADDRESS.toLowerCase() },
+          { walletId: 'w-other', address: OTHER_ADDRESS.toLowerCase() }
+        ]
+      }
+    })
+    const tokens = source(gateway)
+    tokens.preferAddress(ADDRESS)
+    const first = tokens.getToken()
+    tokens.preferAddress(OTHER_ADDRESS)
+    await tokens.getToken()
+    expect(tokens.address?.toLowerCase()).to.equal(OTHER_ADDRESS.toLowerCase())
+    await first
   })
 })
 
@@ -644,7 +1063,27 @@ describe('AccessKeyTokenSource: DPoP proofs on wallet calls', () => {
       source(mockGateway(), {
         dpopSigner: { jwk: { ...jwk, d: 'x' } as never, sign }
       }).getToken()
-    ).rejects.toMatchObject({ code: 'dpop_invalid' })
+    ).rejects.toMatchObject({ code: 'dpop_signer_failed' })
+
+    // A signer that fails or answers a wrong signature: a coded, sanitized error
+    for (const failing of [
+      async () => {
+        throw new Error(`HSM offline, token pxt_${'c'.repeat(43)}`)
+      },
+      async () => new Uint8Array(10)
+    ]) {
+      const gateway = mockGateway()
+      const error = await source(gateway, {
+        dpopSigner: { jwk, sign: failing }
+      })
+        .getToken()
+        .catch((e) => e)
+      expect(error).to.be.instanceOf(WaltIdWalletError)
+      expect(error.code).to.equal('dpop_signer_failed')
+      expect(error.hint).to.match(/^Operator: the DPoP signer/)
+      expect(error.message).not.to.contain('c'.repeat(43))
+      expect(tokenCalls(gateway)).to.equal(0)
+    }
   })
 })
 

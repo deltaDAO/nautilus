@@ -14,11 +14,19 @@
  *
  * This object caches the token until 30 seconds before it expires, and concurrent callers
  * share one request. The wallet client renews a refused token (`token_invalid`,
- * `token_expired`) once. This object never retries a refused key (`invalid_client`,
- * `key_*`). It remembers the refusal and answers it again without asking the gateway.
+ * `token_expired`) once. A refusal that a new token request would only repeat is answered
+ * from memory, so the key is not sent again on every call:
+ *
+ *   - `invalid_client`, `key_revoked`, `key_expired`: for good (a key file with a new key
+ *     lifts it);
+ *   - `key_suspended`, `key_disabled`, `access_keys_not_allowed_for_organization`,
+ *     `ip_not_allowed`, `invalid_target`, `invalid_scope`, a wrong organisation, and the
+ *     `wallet_*` refusals of the wallet asked for: for a minute, or until `check()`;
+ *   - `rate_limited` (429): until `Retry-After` has passed, and at least a backoff that
+ *     doubles per 429 in a row (1 s up to a minute). A token that still works is used
+ *     meanwhile.
  */
 
-import { readFileSync } from 'node:fs'
 import { sanitize } from '../../node/messages.js'
 import { errorMessage, fetchText } from '../../utils/http.js'
 import { isLoopbackHost } from '../../utils/transport.js'
@@ -29,6 +37,7 @@ import {
   gatewayRefusal,
   NOT_FOUND_HINT,
   networkFailureCode,
+  retryAfterSeconds,
   TRANSIENT_CODES,
   timeoutOption
 } from './gatewayErrors.js'
@@ -94,8 +103,47 @@ export function actorProblem(value: unknown): string | undefined {
 const ACTOR_HINT =
   'Developer: send an opaque user id as actor: printable ASCII, 1 to 128 characters, never a key, token or JWT.'
 
-/** Codes after which the key is not sent again by this object. */
-const KEY_REFUSED = /^(?:invalid_client|key_[a-z_]+)$/
+/**
+ * Refusals of the key that never change: the key is not sent again until the key file holds
+ * another key.
+ */
+const REFUSED_FOREVER: ReadonlySet<string> = new Set([
+  'invalid_client',
+  'key_revoked',
+  'key_expired'
+])
+/**
+ * Refusals that only an admin or operator can lift (the key's state, the organisation
+ * switch, the IP allowlist, `resource`, the scope): every source of the key answers them from
+ * memory for `REFUSAL_COOLDOWN_MS`, or until `check()` asks again.
+ */
+const REFUSED_FOR_KEY: ReadonlySet<string> = new Set([
+  'key_suspended',
+  'key_disabled',
+  'access_keys_not_allowed_for_organization',
+  'ip_not_allowed',
+  'invalid_target',
+  'invalid_scope',
+  'unsupported_grant_type',
+  'organization_mismatch'
+])
+/**
+ * Refusals of the wallet or address asked for: this source answers them from memory for
+ * `REFUSAL_COOLDOWN_MS`, until it is asked for another address, or until `check()`.
+ */
+const REFUSED_FOR_REQUEST = /^(?:wallet_[a-z_]+|consumer_mismatch)$/
+/** How long a refusal that only an admin can lift is answered from memory. */
+const REFUSAL_COOLDOWN_MS = 60_000
+/** The wait after a 429 without `Retry-After`: doubled per 429 in a row, at most a minute. */
+const RATE_LIMIT_BACKOFF_MS = 1_000
+const MAX_RATE_LIMIT_BACKOFF_MS = 60_000
+/** At most this many tokens wait for a revocation that failed. */
+const MAX_UNREVOKED = 32
+/** At most this many per-address sources (`forAddress`) are kept. */
+const MAX_ADDRESS_SOURCES = 32
+
+const DPOP_SIGNER_HINT =
+  'Operator: the DPoP signer (HSM or KMS) could not sign a proof; check the signer and its credentials.'
 
 let crcTable: Uint32Array | undefined
 
@@ -257,6 +305,30 @@ interface Session {
   scopes: string[]
 }
 
+/** A refusal answered from memory until `until` (epoch ms; `Infinity`: for good). */
+interface Remembered {
+  error: WaltIdWalletError
+  until: number
+}
+
+/**
+ * What every source of one key shares (the source and the per-address sources made by
+ * `forAddress`): the key, the refusals of the key, the rate limit and the DPoP key.
+ */
+interface KeyState {
+  key: string
+  keyId: string
+  display: string
+  keyFile?: string
+  refused?: Remembered
+  /** No token request before this time (epoch ms), after a 429. */
+  rateLimitedUntil: number
+  rateLimitError?: WaltIdWalletError
+  /** 429s in a row, for the backoff. */
+  rateLimits: number
+  dpop?: Promise<DpopKey>
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -269,11 +341,9 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
   readonly scopes: AccessKeyScope[]
   /** The `resource` of the token request. */
   readonly resource: string
-  /** The key: a true private field, so no log, inspect or JSON shows it. */
-  #key: string
-  #keyId: string
-  #display: string
-  readonly #keyFile?: string
+  /** The key and what its sources share: a true private field, so no log shows it. */
+  #shared: KeyState
+  readonly #options: AccessKeyTokenSourceOptions
   readonly #actor?: AccessKeyTokenSourceOptions['actor']
   readonly #fetchImpl: typeof fetch
   readonly #timeoutMs: number
@@ -284,13 +354,18 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
   #address?: string
   /** An address to act from that the caller did not pin (the consumer). */
   #preferredAddress?: string
-  #dpop?: Promise<DpopKey>
   #session?: Session
   #pending?: Promise<Session>
+  /** The address the pending request asks for, so a request for another one is not joined. */
+  #pendingAddress?: string
   /** No renewal attempt before this time (epoch ms), after one failed. */
   #renewRetryAt = 0
-  /** The refusal of the key itself: answered again, the key is not sent again. */
-  #refused?: WaltIdWalletError
+  /** A refusal of the wallet or address this source asks for. */
+  #refused?: Remembered & { address?: string }
+  /** Tokens whose revocation failed for a passing reason: `revoke()` tries them again. */
+  #unrevoked: Session[] = []
+  /** The sources per address (`forAddress`), oldest first. */
+  #byAddress = new Map<string, AccessKeyTokenSource>()
   #client?: WalletApi2HttpClient
   #last?: Pick<Session, 'walletId' | 'address' | 'organization'>
 
@@ -390,11 +465,16 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
     } catch (error) {
       throw new WaltIdWalletError('create', errorMessage(error))
     }
-    this.#keyId = parsed.keyId
     this.scopes = ACCESS_KEY_SCOPES.filter((scope) => scopes.includes(scope))
-    this.#key = (accessKey as string).trim()
-    this.#display = parsed.display
-    this.#keyFile = options.accessKeyFile
+    this.#shared = {
+      key: (accessKey as string).trim(),
+      keyId: parsed.keyId,
+      display: parsed.display,
+      keyFile: options.accessKeyFile,
+      rateLimitedUntil: 0,
+      rateLimits: 0
+    }
+    this.#options = options
     this.#actor = options.actor
     this.#fetchImpl = options.fetchImpl ?? fetch
     this.#dpopSigner = options.dpopSigner
@@ -408,7 +488,7 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
     return {
       gateway: this.gateway,
       keyId: this.keyId,
-      key: this.#display,
+      key: this.#shared.display,
       scopes: this.scopes,
       walletId: this.walletId,
       address: this.address,
@@ -427,7 +507,7 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
 
   /** The key's id, `ak_…` (not secret). */
   get keyId(): string {
-    return this.#keyId
+    return this.#shared.keyId
   }
 
   /** Access tokens go to the gateway only. */
@@ -465,6 +545,8 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
     if (this.#walletId !== undefined || this.#address !== undefined) return
     if (this.#preferredAddress?.toLowerCase() === address.toLowerCase()) return
     this.#preferredAddress = address
+    if (this.#refused?.address?.toLowerCase() !== address.toLowerCase())
+      this.#refused = undefined
     const session = this.#session
     if (session && session.address.toLowerCase() !== address.toLowerCase()) {
       this.#session = undefined
@@ -479,6 +561,45 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
       this.#walletId === undefined &&
       this.#address === undefined
     )
+  }
+
+  /**
+   * A token source for tokens of `address`, for a caller that acts for several addresses at
+   * once (the provider presents for each consumer with its own). It shares the key, the
+   * refusals of the key, the rate limit and the DPoP key with this source, but has its own
+   * token, so concurrent callers for different addresses never take each other's token.
+   * Answers this source itself when `walletId` or `address` was pinned. `revoke()` on this
+   * source also revokes theirs.
+   *
+   * @internal
+   */
+  forAddress(address: string): AccessKeyTokenSource {
+    if (this.#walletId !== undefined || this.#address !== undefined) return this
+    const id = address.toLowerCase()
+    let source = this.#byAddress.get(id)
+    if (source) {
+      // Most recently used last
+      this.#byAddress.delete(id)
+      this.#byAddress.set(id, source)
+      return source
+    }
+    source = new AccessKeyTokenSource({
+      ...this.#options,
+      accessKey: this.#shared.key,
+      accessKeyFile: undefined,
+      address
+    })
+    source.#shared = this.#shared
+    this.#byAddress.set(id, source)
+    if (this.#byAddress.size > MAX_ADDRESS_SOURCES) {
+      const [oldest, dropped] = this.#byAddress.entries().next().value as [
+        string,
+        AccessKeyTokenSource
+      ]
+      this.#byAddress.delete(oldest)
+      void dropped.revoke().catch(() => undefined)
+    }
+    return source
   }
 
   /** A current token: the cached one, or a new one (shared by concurrent callers). */
@@ -527,7 +648,8 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
       headers: {
         ...(actor !== undefined ? { 'X-Access-Key-Actor': actor } : {}),
         Authorization: `DPoP ${session.token}`,
-        DPoP: await key.proof(
+        DPoP: await this.proof(
+          key,
           request.method,
           this.gateway + target.pathname.slice(basePath.length),
           session.token
@@ -543,6 +665,9 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
    * ordering.
    */
   async check(signal?: AbortSignal): Promise<AccessKeyAccount> {
+    // An explicit check asks again: a refusal an admin may have lifted since (a resumed
+    // key, a widened scope) is not answered from memory.
+    this.forgetRefusals()
     this.#client ??= new WalletApi2HttpClient({
       apiUrl: this.gateway,
       token: this,
@@ -566,15 +691,39 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
    * Ends the current token at the gateway (`POST auth/access-key/revoke` with the token and
    * its proof) and forgets it; the key stays valid and the next call gets a new token. Call
    * it when a job is done (`finally`), so its token does not count toward the key's live
-   * tokens until it expires.
+   * tokens until it expires. A token whose revocation failed for a passing reason (the
+   * gateway unavailable, a timeout, a cancelled call) is kept and tried again by the next
+   * `revoke()`. Also revokes the tokens of the per-address sources (`forAddress`).
    */
   async revoke(signal?: AbortSignal): Promise<void> {
     // A request under way would otherwise leave a token nobody revokes.
     if (this.#pending) await this.#pending.catch(() => undefined)
     const session = this.#session
     this.#session = undefined
-    if (!session) return
-    await this.revokeToken(session, signal)
+    const now = Date.now()
+    const due = [
+      ...this.#unrevoked.filter((old) => now < old.expiresAt),
+      ...(session ? [session] : [])
+    ]
+    this.#unrevoked = []
+    let failure: unknown
+    for (const old of due) {
+      try {
+        await this.revokeToken(old, signal)
+      } catch (error) {
+        this.keepUnrevoked(old, error)
+        failure ??= error
+      }
+    }
+    for (const source of this.#byAddress.values()) {
+      if (source === this) continue
+      try {
+        await source.revoke(signal)
+      } catch (error) {
+        failure ??= error
+      }
+    }
+    if (failure !== undefined) throw failure
   }
 
   /**
@@ -586,21 +735,26 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
   async revokeKey(signal?: AbortSignal): Promise<void> {
     if (this.#pending) await this.#pending.catch(() => undefined)
     this.#session = undefined
+    this.#unrevoked = []
+    for (const source of this.#byAddress.values()) source.#session = undefined
     const url = `${this.gateway}/auth/access-key/revoke`
     const response = await this.post(
       'auth/access-key/revoke',
       url,
-      new URLSearchParams({ token: this.#key }),
+      new URLSearchParams({ token: this.#shared.key }),
       {},
       signal
     )
     if (!response.ok) throw this.refusal('auth/access-key/revoke', response)
-    this.#refused = new WaltIdWalletError(
-      'auth/access-key/token',
-      `the access key ${this.keyId} was revoked by revokeKey()`,
-      undefined,
-      { code: 'key_revoked', hint: defaultHint('key_revoked') }
-    )
+    this.#shared.refused = {
+      error: new WaltIdWalletError(
+        'auth/access-key/token',
+        `the access key ${this.keyId} was revoked by revokeKey()`,
+        undefined,
+        { code: 'key_revoked', hint: defaultHint('key_revoked') }
+      ),
+      until: Number.POSITIVE_INFINITY
+    }
   }
 
   /** The actor of this call, checked; `undefined` when none. */
@@ -620,25 +774,78 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
 
   /**
    * After the key was refused: reads `accessKeyFile` again and switches to a key that
-   * changed there (a rotation). Answers whether it switched.
+   * changed there (a rotation), for every source of the key. Answers whether it switched.
    */
   private reloadKey(): boolean {
-    if (this.#keyFile === undefined) return false
+    const shared = this.#shared
+    if (shared.keyFile === undefined) return false
     let next: string
     let parsed: ParsedAccessKey
     try {
-      next = readKeyFile(this.#keyFile).trim()
+      next = readKeyFile(shared.keyFile).trim()
       parsed = parseAccessKey(next)
     } catch {
       return false
     }
-    if (next === this.#key) return false
-    this.#key = next
-    this.#keyId = parsed.keyId
-    this.#display = parsed.display
+    if (next === shared.key) return false
+    shared.key = next
+    shared.keyId = parsed.keyId
+    shared.display = parsed.display
+    shared.refused = undefined
     this.#refused = undefined
     this.#session = undefined
     return true
+  }
+
+  /** Forgets the refusals answered from memory, except those that never change. */
+  private forgetRefusals(): void {
+    const shared = this.#shared
+    if (shared.refused && shared.refused.until !== Number.POSITIVE_INFINITY)
+      shared.refused = undefined
+    this.#refused = undefined
+  }
+
+  /** The refusal to answer from memory now, if any. */
+  private remembered(): WaltIdWalletError | undefined {
+    const now = Date.now()
+    const shared = this.#shared
+    if (shared.refused) {
+      if (now < shared.refused.until) {
+        if (!this.reloadKey()) return shared.refused.error
+      } else shared.refused = undefined
+    }
+    const own = this.#refused
+    if (own) {
+      if (now < own.until) return own.error
+      this.#refused = undefined
+    }
+    return undefined
+  }
+
+  /** Keeps `error` in memory when it is a refusal that a new request would only repeat. */
+  private remember(error: WaltIdWalletError, address: string | undefined) {
+    const code = error.code
+    if (code === undefined) return
+    const now = Date.now()
+    if (REFUSED_FOREVER.has(code))
+      this.#shared.refused = { error, until: Number.POSITIVE_INFINITY }
+    else if (REFUSED_FOR_KEY.has(code))
+      this.#shared.refused = { error, until: now + REFUSAL_COOLDOWN_MS }
+    else if (REFUSED_FOR_REQUEST.test(code))
+      this.#refused = { error, until: now + REFUSAL_COOLDOWN_MS, address }
+  }
+
+  /** Notes a 429: no token request until `Retry-After` and the backoff have passed. */
+  private rateLimited(error: WaltIdWalletError): void {
+    const shared = this.#shared
+    shared.rateLimits++
+    const backoff = Math.min(
+      MAX_RATE_LIMIT_BACKOFF_MS,
+      RATE_LIMIT_BACKOFF_MS * 2 ** Math.min(shared.rateLimits - 1, 16)
+    )
+    const wait = Math.max(backoff, (error.retryAfter ?? 0) * 1000)
+    shared.rateLimitedUntil = Date.now() + wait
+    shared.rateLimitError = error
   }
 
   private assertOrganization(path: string, organization: string): void {
@@ -655,27 +862,65 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
   }
 
   private dpopKey(): Promise<DpopKey> {
-    if (!this.#dpop) {
+    const shared = this.#shared
+    if (!shared.dpop) {
       const signer = this.#dpopSigner
-      this.#dpop = (
+      shared.dpop = (
         signer ? DpopKey.fromSigner(signer) : DpopKey.create()
       ).catch((error) => {
-        this.#dpop = undefined
+        shared.dpop = undefined
         throw new WaltIdWalletError(
           'dpop',
           `no DPoP key: ${sanitize(errorMessage(error), MAX_MESSAGE_LENGTH, null)}`,
           undefined,
-          { code: 'dpop_invalid' }
+          { code: 'dpop_signer_failed', hint: DPOP_SIGNER_HINT }
         )
       })
     }
-    return this.#dpop
+    return shared.dpop
   }
 
-  /** A token a newer one replaced: revoked in the background. */
+  /**
+   * A DPoP proof. A signer that fails (an HSM or KMS callback that throws or answers a
+   * signature of the wrong length) is reported as `dpop_signer_failed`, without its text
+   * beyond a bounded, redacted message.
+   */
+  private async proof(
+    key: DpopKey,
+    method: string,
+    url: string,
+    token?: string
+  ): Promise<string> {
+    try {
+      return await key.proof(method, url, token)
+    } catch (error) {
+      throw new WaltIdWalletError(
+        'dpop',
+        `the DPoP proof could not be signed: ${sanitize(errorMessage(error), 200, null)}`,
+        undefined,
+        { code: 'dpop_signer_failed', hint: DPOP_SIGNER_HINT }
+      )
+    }
+  }
+
+  /** A token a newer one replaced, or one this source refused: revoked in the background. */
   private retire(session: Session): void {
     if (Date.now() >= session.expiresAt) return
-    void this.revokeToken(session).catch(() => undefined)
+    void this.revokeToken(session).catch((error) =>
+      this.keepUnrevoked(session, error)
+    )
+  }
+
+  /** Keeps a token whose revocation failed for a passing reason, for the next `revoke()`. */
+  private keepUnrevoked(session: Session, error: unknown): void {
+    const passing =
+      !(error instanceof WaltIdWalletError) ||
+      error.code === undefined ||
+      TRANSIENT_CODES.has(error.code)
+    if (!passing || Date.now() >= session.expiresAt) return
+    if (this.#unrevoked.includes(session)) return
+    this.#unrevoked.push(session)
+    if (this.#unrevoked.length > MAX_UNREVOKED) this.#unrevoked.shift()
   }
 
   private async revokeToken(
@@ -690,7 +935,7 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
       new URLSearchParams({ token: session.token }),
       {
         Authorization: `DPoP ${session.token}`,
-        DPoP: await key.proof('POST', url, session.token)
+        DPoP: await this.proof(key, 'POST', url, session.token)
       },
       signal
     )
@@ -699,7 +944,8 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
 
   private async current(signal?: AbortSignal): Promise<Session> {
     signal?.throwIfAborted()
-    if (this.#refused && !this.reloadKey()) throw this.#refused
+    const refused = this.remembered()
+    if (refused) throw refused
     const session = this.#session
     const now = Date.now()
     if (session && now < session.renewAt) return session
@@ -710,9 +956,27 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
       now < session.expiresAt - RENEW_RETRY_MS
     )
       return session
-    this.#pending ??= this.requestTokenOrReload().finally(() => {
-      this.#pending = undefined
-    })
+    // Rate limited: no token request before Retry-After (and the backoff) has passed. A
+    // token that still works is used meanwhile.
+    if (now < this.#shared.rateLimitedUntil) {
+      if (session && now < session.expiresAt - RENEW_RETRY_MS) return session
+      throw this.#shared.rateLimitError
+    }
+    const address = this.#address ?? this.#preferredAddress
+    // A request under way for another address is not joined: it would answer a token of
+    // that address.
+    if (
+      this.#pending &&
+      this.#pendingAddress?.toLowerCase() !== address?.toLowerCase()
+    )
+      await this.#pending.catch(() => undefined)
+    if (!this.#pending) {
+      this.#pendingAddress = address
+      const pending = this.requestTokenOrReload().finally(() => {
+        if (this.#pending === pending) this.#pending = undefined
+      })
+      this.#pending = pending
+    }
     try {
       return await abortable(this.#pending, signal)
     } catch (error) {
@@ -740,7 +1004,7 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
     try {
       return await this.requestToken()
     } catch (error) {
-      if (this.#refused === error && this.reloadKey())
+      if (this.#shared.refused?.error === error && this.reloadKey())
         return this.requestToken()
       throw error
     }
@@ -752,7 +1016,7 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
     const url = `${this.gateway}/auth/access-key/token`
     const form = new URLSearchParams({
       grant_type: 'client_credentials',
-      client_secret: this.#key,
+      client_secret: this.#shared.key,
       resource: this.resource,
       scope: this.scopes.join(' ')
     })
@@ -761,45 +1025,75 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
     else if (address !== undefined) form.set('address', address)
 
     const issued = await this.post('auth/access-key/token', url, form, {
-      DPoP: await key.proof('POST', url)
+      DPoP: await this.proof(key, 'POST', url)
     })
     if (!issued.ok) {
       const error = this.refusal('auth/access-key/token', issued)
-      if (error.code && KEY_REFUSED.test(error.code)) this.#refused = error
+      if (error.code === 'rate_limited') this.rateLimited(error)
+      else this.remember(error, address)
       throw error
     }
+    this.#shared.rateLimits = 0
     const answer = this.json('auth/access-key/token', issued.body)
     const token = answer.access_token
     const expiresIn = answer.expires_in
     const walletId = answer.wallet_id
     const answeredAddress = answer.address
     const organization = answer.organization
+    const now = Date.now()
+    const lifetime =
+      typeof expiresIn === 'number' &&
+      Number.isSafeInteger(expiresIn) &&
+      expiresIn >= 1 &&
+      expiresIn <= MAX_EXPIRES_IN_SECONDS
+        ? expiresIn * 1000
+        : undefined
+    // A usable token this source then refuses is revoked, so it does not hold one of the
+    // key's live-token slots until it expires.
+    const issuedToken =
+      typeof token === 'string' && ACCESS_TOKEN.test(token)
+        ? ({
+            token,
+            expiresAt: now + (lifetime ?? 600_000),
+            renewAt: now,
+            tokenId: '',
+            walletId: '',
+            address: '',
+            organization: '',
+            scopes: []
+          } satisfies Session)
+        : undefined
+    const refuse = (error: WaltIdWalletError): WaltIdWalletError => {
+      if (issuedToken) this.retire(issuedToken)
+      this.remember(error, address)
+      return error
+    }
     if (
-      typeof token !== 'string' ||
-      !ACCESS_TOKEN.test(token) ||
+      !issuedToken ||
       typeof answer.token_type !== 'string' ||
       answer.token_type.toLowerCase() !== 'dpop' ||
-      typeof expiresIn !== 'number' ||
-      !Number.isSafeInteger(expiresIn) ||
-      expiresIn < 1 ||
-      expiresIn > MAX_EXPIRES_IN_SECONDS ||
+      lifetime === undefined ||
       typeof walletId !== 'string' ||
       !WALLET_ID.test(walletId) ||
       typeof answeredAddress !== 'string' ||
       typeof organization !== 'string'
     )
-      throw new WaltIdWalletError(
-        'auth/access-key/token',
-        'the gateway answered no usable access token (a pxt_ token of type DPoP, its lifetime, the wallet, its address and the organisation)',
-        issued.status,
-        { code: 'wrong_endpoint', hint: NOT_FOUND_HINT }
+      throw refuse(
+        new WaltIdWalletError(
+          'auth/access-key/token',
+          'the gateway answered no usable access token (a pxt_ token of type DPoP, its lifetime, the wallet, its address and the organisation)',
+          issued.status,
+          { code: 'wrong_endpoint', hint: NOT_FOUND_HINT }
+        )
       )
     if (isRecord(answer.key) && answer.key.id !== this.keyId)
-      throw new WaltIdWalletError(
-        'auth/access-key/token',
-        `the gateway issued a token for another key than ${this.keyId}`,
-        issued.status,
-        { code: 'wrong_endpoint', hint: NOT_FOUND_HINT }
+      throw refuse(
+        new WaltIdWalletError(
+          'auth/access-key/token',
+          `the gateway issued a token for another key than ${this.keyId}`,
+          issued.status,
+          { code: 'wrong_endpoint', hint: NOT_FOUND_HINT }
+        )
       )
     const scopes =
       typeof answer.scope === 'string'
@@ -807,41 +1101,49 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
         : [...this.scopes]
     const missing = this.scopes.filter((scope) => !scopes.includes(scope))
     if (missing.length)
-      throw new WaltIdWalletError(
-        'auth/access-key/token',
-        `the gateway issued a token without the scope ${missing.join(', ')}`,
-        issued.status,
-        { code: 'invalid_scope', hint: defaultHint('invalid_scope') }
+      throw refuse(
+        new WaltIdWalletError(
+          'auth/access-key/token',
+          `the gateway issued a token without the scope ${missing.join(', ')}`,
+          issued.status,
+          { code: 'invalid_scope', hint: defaultHint('invalid_scope') }
+        )
       )
     if (this.#walletId !== undefined && walletId !== this.#walletId)
-      throw new WaltIdWalletError(
-        'auth/access-key/token',
-        `the gateway issued a token for the wallet ${sanitize(walletId, 100, null)}, not for ${this.#walletId}`,
-        issued.status,
-        { code: 'wallet_mismatch', hint: defaultHint('wallet_mismatch') }
+      throw refuse(
+        new WaltIdWalletError(
+          'auth/access-key/token',
+          `the gateway issued a token for the wallet ${sanitize(walletId, 100, null)}, not for ${this.#walletId}`,
+          issued.status,
+          { code: 'wallet_mismatch', hint: defaultHint('wallet_mismatch') }
+        )
       )
     if (
       address !== undefined &&
       answeredAddress.toLowerCase() !== address.toLowerCase()
     )
-      throw new WaltIdWalletError(
-        'auth/access-key/token',
-        `the gateway issued a token for ${sanitize(answeredAddress, 42, null)}, not for ${address}`,
-        issued.status,
-        this.addressPreferred
-          ? {
-              code: 'consumer_mismatch',
-              hint: defaultHint('consumer_mismatch')
-            }
-          : { code: 'wallet_mismatch', hint: defaultHint('wallet_mismatch') }
+      throw refuse(
+        new WaltIdWalletError(
+          'auth/access-key/token',
+          `the gateway issued a token for ${sanitize(answeredAddress, 42, null)}, not for ${address}`,
+          issued.status,
+          this.addressPreferred
+            ? {
+                code: 'consumer_mismatch',
+                hint: defaultHint('consumer_mismatch')
+              }
+            : { code: 'wallet_mismatch', hint: defaultHint('wallet_mismatch') }
+        )
       )
-    this.assertOrganization('auth/access-key/token', organization)
+    try {
+      this.assertOrganization('auth/access-key/token', organization)
+    } catch (error) {
+      throw refuse(error as WaltIdWalletError)
+    }
 
-    const now = Date.now()
-    const lifetime = expiresIn * 1000
     const session: Session = {
-      token,
-      expiresAt: now + lifetime,
+      token: issuedToken.token,
+      expiresAt: issuedToken.expiresAt,
       renewAt: now + lifetime - Math.min(RENEW_BEFORE_MS, lifetime / 2),
       tokenId: typeof answer.token_id === 'string' ? answer.token_id : '',
       walletId,
@@ -917,9 +1219,8 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
     response: Awaited<ReturnType<typeof fetchText>>
   ): WaltIdWalletError {
     const refusal = gatewayRefusal(response.body)
-    const retryAfter = Number(response.retryAfter)
-    const extra =
-      Number.isFinite(retryAfter) && retryAfter >= 0 ? { retryAfter } : {}
+    const retryAfter = retryAfterSeconds(response.retryAfter)
+    const extra = retryAfter !== undefined ? { retryAfter } : {}
     if (!refusal) {
       const code = response.status === 429 ? 'rate_limited' : 'wrong_endpoint'
       return new WaltIdWalletError(
@@ -953,8 +1254,24 @@ function readKeyFile(path: unknown): string {
       undefined,
       { code: 'access_key_missing', hint: defaultHint('access_key_missing') }
     )
+  // Loaded only when a key file is used, so a browser bundle of the provider does not need
+  // node:fs.
+  const fs = (
+    globalThis as {
+      process?: { getBuiltinModule?: (id: string) => unknown }
+    }
+  ).process?.getBuiltinModule?.('node:fs') as
+    | typeof import('node:fs')
+    | undefined
+  if (!fs)
+    throw new WaltIdWalletError(
+      'create',
+      'accessKeyFile needs Node.js (22.3 or later): this runtime has no file system',
+      undefined,
+      { code: 'access_key_missing', hint: defaultHint('access_key_missing') }
+    )
   try {
-    return readFileSync(path.trim(), 'utf8').trim()
+    return fs.readFileSync(path.trim(), 'utf8').trim()
   } catch (error) {
     const code = (error as { code?: unknown }).code
     throw new WaltIdWalletError(
