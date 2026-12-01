@@ -17,11 +17,11 @@
  *   Pontus-X DDO signing v1
  *   chainId: <credentialSubject.chainId>
  *   did: <the DDO's id>
- *   payloadSha256: <hex SHA-256 of the DDO credential's JSON text, as sent>
+ *   payloadSha256: <hex SHA-256 of the RFC 8785 (JCS) canonical JSON of the DDO credential>
  *   issuedAt: <ISO-8601 UTC, seconds>
  *
  * and every `additionalDdos` entry gets one more, in the same order, whose `payloadSha256`
- * is the SHA-256 of that entry's JSON text.
+ * is the SHA-256 of that entry's JCS, with that entry's own `did` and `chainId`.
  */
 import { createHash, createPublicKey, verify } from 'node:crypto'
 import type { Signer } from 'ethers'
@@ -41,6 +41,7 @@ import {
 } from '../identity/waltid/wallet2.js'
 import { sanitize } from '../node/messages.js'
 import { JWS_SIGNING_ALLOWANCE } from '../publish/envelope.js'
+import { canonicalJson } from '../utils/jcs.js'
 import { CREDENTIAL_TYPE } from './claims.js'
 import type { DdoSigner, SignedCredential } from './vc.js'
 
@@ -202,6 +203,43 @@ function hasDuplicateKeys(text: string): boolean {
     else if (c === ',' && top?.object) top.expectKey = true
   }
   return false
+}
+
+/**
+ * `payloadSha256` of a DDO address proof: the lowercase hex SHA-256 of the RFC 8785 (JCS)
+ * canonical JSON of `value` (the DDO credential without the proof members, or one
+ * `additionalDdos` entry). Throws for a value JCS cannot write.
+ */
+export function ddoProofPayloadSha256(value: unknown): string {
+  return createHash('sha256').update(canonicalJson(value), 'utf8').digest('hex')
+}
+
+/**
+ * The `did` and `chainId` an `additionalDdos` entry's proof names: the entry's own (`id`, and
+ * `credentialSubject.chainId` or `chainId`), each falling back to the asset's when the entry
+ * has none (the market's entries are `{ type, data }`).
+ */
+function additionalDdoIdentity(
+  entry: unknown,
+  asset: { did: string; chainId: number }
+): { did: string; chainId: number } {
+  if (!isPlainObject(entry)) return asset
+  const subject = isPlainObject(entry.credentialSubject)
+    ? entry.credentialSubject
+    : {}
+  const chainId = subject.chainId ?? entry.chainId
+  return {
+    did:
+      typeof entry.id === 'string' && entry.id.startsWith('did:')
+        ? entry.id
+        : asset.did,
+    chainId:
+      typeof chainId === 'number' &&
+      Number.isSafeInteger(chainId) &&
+      chainId > 0
+        ? chainId
+        : asset.chainId
+  }
 }
 
 /**
@@ -646,15 +684,25 @@ export class WalletApi2VcSigner implements DdoSigner {
         }
       )
     const issuedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
-    const proof = async (payload: string): Promise<DdoAddressProof> => {
-      const message = ddoAddressProofMessage({
-        chainId,
-        did,
-        payloadSha256: createHash('sha256')
-          .update(payload, 'utf8')
-          .digest('hex'),
-        issuedAt
-      })
+    const proof = async (
+      payload: unknown,
+      of: { did: string; chainId: number }
+    ): Promise<DdoAddressProof> => {
+      let payloadSha256: string
+      try {
+        payloadSha256 = ddoProofPayloadSha256(payload)
+      } catch (error) {
+        throw new WaltIdWalletError(
+          'keys/sign',
+          `The DDO has no canonical JSON form for the address proof (${error instanceof Error ? sanitize(error.message, 200, null) : 'unknown error'}).`,
+          undefined,
+          {
+            code: 'not_a_ddo',
+            hint: 'Developer: the DDO must hold JSON values only (no NaN, Infinity, bigint or lone surrogates).'
+          }
+        )
+      }
+      const message = ddoAddressProofMessage({ ...of, payloadSha256, issuedAt })
       let signature: string
       try {
         signature = await (this.#publisher as Signer).signMessage(message)
@@ -671,10 +719,12 @@ export class WalletApi2VcSigner implements DdoSigner {
     const additional = Array.isArray(credential.additionalDdos)
       ? credential.additionalDdos
       : []
-    const addressProof = await proof(JSON.stringify(credential))
+    const addressProof = await proof(credential, { did, chainId })
     const additionalProofs: DdoAddressProof[] = []
     for (const entry of additional)
-      additionalProofs.push(await proof(JSON.stringify(entry)))
+      additionalProofs.push(
+        await proof(entry, additionalDdoIdentity(entry, { did, chainId }))
+      )
     return {
       addressProof,
       ...(additionalProofs.length ? { additionalProofs } : {})

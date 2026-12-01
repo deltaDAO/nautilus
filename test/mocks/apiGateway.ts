@@ -8,6 +8,7 @@
  * and base62), so a format mistake in nautilus shows up as `invalid_client`.
  */
 import { createHash, randomBytes } from 'node:crypto'
+import { createRequire } from 'node:module'
 import { crc32 } from 'node:zlib'
 import { verifyMessage, Wallet } from 'ethers'
 import {
@@ -167,8 +168,18 @@ export function ddoPayload(body: string): string {
   return JSON.stringify(ddo)
 }
 
-const sha256hex = (text: string) =>
-  createHash('sha256').update(text, 'utf8').digest('hex')
+/**
+ * RFC 8785 (JCS) from the `canonicalize` package (the reference implementation), not from
+ * the code under test. It is CommonJS whose typings claim a default export, so it is loaded
+ * with require.
+ */
+const canonicalize = createRequire(import.meta.url)('canonicalize') as (
+  value: unknown
+) => string
+
+/** The lowercase hex SHA-256 of the JCS of `value`, as wallet-api2 computes payloadSha256. */
+export const jcsSha256 = (value: unknown) =>
+  createHash('sha256').update(canonicalize(value), 'utf8').digest('hex')
 
 /**
  * Why a sign request's address proofs fail the contract's checks ("DDO address proof"),
@@ -188,7 +199,11 @@ export function addressProofProblem(
   }
   const { addressProof, additionalProofs, ...ddo } = parsed
   const subject = ddo.credentialSubject as Record<string, unknown> | undefined
-  const check = (proof: unknown, payload: string): string | undefined => {
+  const check = (
+    proof: unknown,
+    payload: unknown,
+    of: { did: unknown; chainId: unknown }
+  ): string | undefined => {
     const { message, signature } = (proof ?? {}) as Record<string, unknown>
     if (typeof message !== 'string' || typeof signature !== 'string')
       return 'no proof'
@@ -198,9 +213,9 @@ export function addressProofProblem(
       )
     if (!match) return 'message shape'
     const [, chainId, did, digest, issuedAt] = match
-    if (Number(chainId) !== subject?.chainId) return 'chainId'
-    if (did !== ddo.id) return 'did'
-    if (digest !== sha256hex(payload)) return 'payloadSha256'
+    if (Number(chainId) !== of.chainId) return 'chainId'
+    if (did !== of.did) return 'did'
+    if (digest !== jcsSha256(payload)) return 'payloadSha256'
     const at = Date.parse(issuedAt)
     if (!/Z$/.test(issuedAt) || !Number.isFinite(at)) return 'issuedAt'
     if (Math.abs(at - now) > 5 * 60_000) return 'issuedAt window'
@@ -213,14 +228,23 @@ export function addressProofProblem(
     if (signer.toLowerCase() !== address.toLowerCase()) return 'signer'
     return undefined
   }
-  const main = check(addressProof, JSON.stringify(ddo))
+  const asset = { did: ddo.id, chainId: subject?.chainId }
+  const main = check(addressProof, ddo, asset)
   if (main) return main
   const additional = Array.isArray(ddo.additionalDdos) ? ddo.additionalDdos : []
   const proofs = additionalProofs === undefined ? [] : additionalProofs
   if (!Array.isArray(proofs) || proofs.length !== additional.length)
     return 'additionalProofs count'
   for (let i = 0; i < additional.length; i++) {
-    const problem = check(proofs[i], JSON.stringify(additional[i]))
+    // An entry's own id and chain id when it has them, otherwise the asset's
+    const entry = additional[i] as Record<string, unknown>
+    const entrySubject = entry?.credentialSubject as
+      | Record<string, unknown>
+      | undefined
+    const problem = check(proofs[i], entry, {
+      did: typeof entry?.id === 'string' ? entry.id : asset.did,
+      chainId: entrySubject?.chainId ?? entry?.chainId ?? asset.chainId
+    })
     if (problem) return `additionalProofs[${i}] ${problem}`
   }
   return undefined

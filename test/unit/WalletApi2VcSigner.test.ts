@@ -415,13 +415,21 @@ describe('WalletApi2VcSigner', () => {
         issuer: ISSUER,
         additionalDdos: [
           { type: 'a', data: 'first' },
-          { type: 'b', data: 'second' }
+          { id: 'did:ope:other', credentialSubject: { chainId: 100, x: 1.5 } }
         ]
       }
       const { jwt } = await signer.sign(prepared)
       const sign = gateway.calls.find((c) => c.path.endsWith('/sign')) as Call
       const posted = JSON.parse(sign.body)
       expect(posted.additionalProofs).to.have.length(2)
+      // An entry without its own DID and chain names the asset's; one with them names its own
+      expect(posted.additionalProofs[0].message).to.contain(
+        `did: ${(prepared as Record<string, unknown>).id}`
+      )
+      expect(posted.additionalProofs[1].message).to.contain('chainId: 100')
+      expect(posted.additionalProofs[1].message).to.contain(
+        'did: did:ope:other'
+      )
       expect(gateway.problems).to.deep.equal([])
       expect(() => assertSignedDdo(jwt, prepared)).not.to.throw()
       // Proofs in the wrong order are refused by the gateway
