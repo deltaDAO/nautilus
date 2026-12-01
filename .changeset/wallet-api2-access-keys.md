@@ -15,13 +15,13 @@ session token copied from a browser.
   cannot present, or has no credentials. A key may present to any verifier that signs its
   requests.
 - `AccessKeyTokenSource` keeps the key in a private field, and printing it shows the key id
-  only. It checks the key's form and checksum offline (`parseAccessKey`), makes one
-  non-extractable P-256 DPoP key per instance (or uses a `DpopSigner`), accepts `https://` only
-  and sends with `redirect: 'error'`. It caches a token until 30 s before expiry, shares one
-  renewal between callers and never retries `invalid_client` or `key_*`. It has `check()`,
+  only. It checks the key's form and checksum offline (`parseAccessKey`). It makes one
+  non-extractable P-256 DPoP key per instance, or uses a `DpopSigner`. It accepts `https://`
+  only and sends requests with `redirect: 'error'`. It caches a token until 30 s before expiry,
+  shares one renewal between callers and never retries `invalid_client` or `key_*`. It has `check()`,
   `revoke()` for the token and `revokeKey()` for the key. A deployed server can mount the key as
-  a file. nautilus reads the file again after the key is refused, so a rotation needs no
-  restart. An optional `actor` goes out as `X-Access-Key-Actor` for audit attribution.
+  a file. nautilus reads the file again after the gateway refuses the key, so a rotation needs
+  no restart. nautilus sends an optional `actor` as `X-Access-Key-Actor`, for the audit log.
 - `WalletApi2VcSigner.withAccessKey()` and `fromEnv()` sign DDOs with the key's wallet key, with
   a separate `sign_ddo` token. The signing key id and DID come from `GET auth/account`.
   `DdoSigner.prepareDocument` lets a signer shape the DDO before nautilus validates and signs it.

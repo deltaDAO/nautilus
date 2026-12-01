@@ -69,7 +69,8 @@ export interface WalletApi2CredentialProviderOptions {
   /**
    * The account's wallet-api2 session token (a Hanko session JWT on the platform), or a
    * function returning a current one, or a `WalletApi2TokenSource` (an
-   * `AccessKeyTokenSource`: see `withAccessKey`). Required with `walletApi`. Never logged.
+   * `AccessKeyTokenSource`, see `withAccessKey`). Required with `walletApi`. The provider
+   * never logs it.
    */
   token?: string | (() => string | Promise<string>) | WalletApi2TokenSource
   /** A custom wallet-api2 implementation, e.g. a backend-for-frontend, or for tests. */
@@ -148,14 +149,13 @@ const KEY_SCOPE_PAGE = 'Wallet UI → Access keys → the key → Scope'
 
 export class WalletApi2CredentialProvider implements CredentialProvider {
   /**
-   * Presents with an org-issued access key, for scripts, CI jobs and local MCP servers: the
+   * Presents with an org-issued access key, for scripts, CI jobs and local MCP servers. The
    * provider exchanges the key (`pxk_…`) at the wallet UI's API gateway for short-lived,
    * DPoP-bound access tokens (`AccessKeyTokenSource`) with the scope `present`. The gateway
-   * URL is the only endpoint. `credentials.tokenSource` is the source, to call `check()` or
-   * `revoke()` on.
+   * URL is the only endpoint. Call `check()` or `revoke()` on `credentials.tokenSource`.
    *
-   * Without `walletId` or `address`, tokens are asked for the consumer of the order (the
-   * chain signer's address), and the key must have a wallet for it.
+   * Without `walletId` or `address`, the provider asks for tokens for the consumer of the
+   * order (the chain signer's address), and the key must have a wallet for it.
    */
   static withAccessKey(
     options: WalletApi2AccessKeyOptions
@@ -210,8 +210,9 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
   }
 
   /**
-   * `withAccessKey` with the key from `PONTUSX_ACCESS_KEY` and the wallet UI from
-   * `PONTUSX_WALLET_URL` (the gateway is `<PONTUSX_WALLET_URL>/api/gateway`), or from `env`.
+   * Calls `withAccessKey` with the key from `PONTUSX_ACCESS_KEY` (or the file in
+   * `PONTUSX_ACCESS_KEY_FILE`) and the wallet UI from `PONTUSX_WALLET_URL`, or from `env`. The
+   * gateway is `<PONTUSX_WALLET_URL>/api/gateway`.
    */
   static fromEnv(
     options: Omit<

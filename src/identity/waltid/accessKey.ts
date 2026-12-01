@@ -12,10 +12,10 @@
  *      is sent only in the body of the token request (and of `revokeKey()`), never in a
  *      header, a URL or to a wallet route.
  *
- * The token is cached until 30 seconds before it expires; concurrent callers share one
- * request. A refused token (`token_invalid`, `token_expired`) is renewed once by the wallet
- * client. A refused key (`invalid_client`, `key_*`) is never retried: the object remembers
- * the refusal and answers it again without asking the gateway.
+ * This object caches the token until 30 seconds before it expires, and concurrent callers
+ * share one request. The wallet client renews a refused token (`token_invalid`,
+ * `token_expired`) once. This object never retries a refused key (`invalid_client`,
+ * `key_*`). It remembers the refusal and answers it again without asking the gateway.
  */
 
 import { readFileSync } from 'node:fs'
@@ -110,7 +110,7 @@ export function accessKeyChecksum(body: string): string {
 
 /** What an access key says about itself, without its secret. */
 export interface ParsedAccessKey {
-  /** The key's id, `ak_…`: not secret, shown on the Access keys page. */
+  /** The key's id, `ak_…`. It is not secret, and the Access keys page shows it. */
   keyId: string
   /** `pxk_<id>…<last 4>`, as the wallet UI displays the key. */
   display: string
@@ -159,24 +159,25 @@ export function parseAccessKey(value: unknown): ParsedAccessKey {
 
 export interface AccessKeyTokenSourceOptions {
   /**
-   * The wallet UI's API gateway, `<wallet URL>/api/gateway`, e.g.
+   * The wallet UI's API gateway, `<wallet URL>/api/gateway`, for example
    * `https://wallet.example.org/api/gateway` (`AccessKeyTokenSource.gatewayUrl(walletUrl)`
    * builds it). Every request and every DPoP proof names it.
    */
   gateway: string
   /**
-   * The access key, `pxk_…`. Held in a private field; never logged or printed. Give this or
-   * `accessKeyFile`.
+   * The access key, `pxk_…`. The source holds it in a private field and never logs or prints
+   * it. Give this or `accessKeyFile`.
    */
   accessKey?: string
   /**
-   * A file that holds the access key (a mounted secret, e.g. `/run/secrets/pontusx-access-key`),
-   * read now and trimmed. When the gateway refuses the key (`invalid_client`, `key_*`), the
-   * file is read again, and a changed key is used at once: a rotated key is picked up without
-   * a restart. The path and the file's contents are never logged.
+   * A file that holds the access key (a mounted secret, for example
+   * `/run/secrets/pontusx-access-key`). The source reads and trims it now. When the gateway
+   * refuses the key (`invalid_client`, `key_*`), the source reads the file again and uses a
+   * changed key at once, so it picks up a rotated key without a restart. nautilus never logs
+   * the path or the file's contents.
    */
   accessKeyFile?: string
-  /** Default `['present']`. `WalletApi2VcSigner.withAccessKey` asks for `['sign_ddo']`. */
+  /** Defaults to `['present']`. `WalletApi2VcSigner.withAccessKey` asks for `['sign_ddo']`. */
   scopes?: AccessKeyScope[]
   /** The wallet to act from, for a key with several wallets. */
   walletId?: string
@@ -186,32 +187,34 @@ export interface AccessKeyTokenSourceOptions {
    * consumer, the chain signer's address.
    */
   address?: string
-  /** The organisation id the key must belong to. Checked against every token. */
+  /** The organisation id the key must belong to. The source checks it against every token. */
   organization?: string
   /**
-   * Who the call is made for, sent as `X-Access-Key-Actor` on wallet calls (never to the
-   * token endpoint): an opaque id of the end user of a deployed MCP server, recorded by
-   * wallet-api2 in the key's activity as claimed, unverified. For audit attribution only; it
-   * grants nothing. A string, or a function asked on every call (e.g. reading the request
-   * context); printable ASCII, at most 128 characters. Never put an inbound OAuth token
-   * here: the MCP no-passthrough rule.
+   * The end user a call is for, as an opaque id, for example a user of a deployed MCP server.
+   * The source sends it as `X-Access-Key-Actor` on wallet calls, never to the token endpoint.
+   * wallet-api2 records it in the key's activity as claimed and unverified. It only attributes
+   * calls in the audit log and grants nothing. Pass a string, or a function that the source
+   * calls on every request (for example to read the request context). The value must be
+   * printable ASCII, at most 128 characters. Never put an inbound OAuth token here, because
+   * the MCP no-passthrough rule forbids it.
    */
   actor?: string | (() => string | undefined | Promise<string | undefined>)
   /**
-   * The RFC 8707 `resource` of the token request: wallet-api2's `ACCESS_KEYS_PUBLIC_URL`.
-   * Default: `gateway`, since the gateway is the public URL that DPoP proofs name too.
+   * The RFC 8707 `resource` of the token request, which is wallet-api2's
+   * `ACCESS_KEYS_PUBLIC_URL`. Defaults to `gateway`, because DPoP proofs name the gateway as
+   * the public URL too.
    */
   resource?: string
   /**
    * Accept a plain `http://` gateway on a loopback host (`localhost`, `127.0.0.1`, `::1`),
-   * for a local stack. Other hosts must use `https://` in any case. Default `false`.
+   * for a local stack. Other hosts always need `https://`. Defaults to `false`.
    */
   allowInsecureTransport?: boolean
-  /** Per-request timeout in milliseconds, 1 to 2^31 − 1. Default 30 s. */
+  /** The timeout of each request in milliseconds, 1 to 2^31 − 1. Defaults to 30 s. */
   timeoutMs?: number
   /**
    * The DPoP key, when it must live outside nautilus (an HSM or KMS, or a key the admin
-   * pinned to the access key as `boundJkt`). Default: a new non-extractable P-256 key in
+   * pinned to the access key as `boundJkt`). Defaults to a new non-extractable P-256 key in
    * memory, one per `AccessKeyTokenSource`.
    */
   dpopSigner?: DpopSigner
@@ -279,7 +282,7 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
   /**
    * A token source from `PONTUSX_ACCESS_KEY` (or `PONTUSX_ACCESS_KEY_FILE`, a mounted secret;
    * setting both is an error) and `PONTUSX_WALLET_URL`, or from `env`, with `options` for the
-   * rest. The variables are read once, here.
+   * rest. It reads the variables once, here.
    */
   static fromEnv(
     options: Omit<
@@ -376,7 +379,7 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
     this.#organization = options.organization
   }
 
-  /** What a log line or `console.log` shows: the key id, never the key or a token. */
+  /** A log line or `console.log` shows the key id, never the key or a token. */
   toJSON(): Record<string, unknown> {
     return {
       gateway: this.gateway,
@@ -510,9 +513,10 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
   }
 
   /**
-   * Gets a token if needed, then asks the gateway what the key may do (`GET auth/account`):
-   * its wallet and address, the credential ids it may present, whether it may
-   * act as the organisation, and its DDO signing identity. A dry run before ordering.
+   * Gets a token if needed, then asks the gateway what the key may do (`GET auth/account`).
+   * The answer holds the key's wallet and address, the credential ids it may present, whether
+   * it may act as the organisation, and its DDO signing identity. Use it as a dry run before
+   * ordering.
    */
   async check(signal?: AbortSignal): Promise<AccessKeyAccount> {
     this.#client ??= new WalletApi2HttpClient({
@@ -551,8 +555,9 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
 
   /**
    * Revokes the access key itself, with all its tokens (`POST auth/access-key/revoke` with
-   * `token=pxk_…`). It cannot be undone: an admin has to create or rotate a key. For a key
-   * that leaked; the organisation's audit log records it as revoked by the key holder.
+   * `token=pxk_…`). You cannot undo it. An admin has to create or rotate a key afterwards.
+   * Use it for a key that leaked. The organisation's audit log records the key as revoked by
+   * the key holder.
    */
   async revokeKey(signal?: AbortSignal): Promise<void> {
     if (this.#pending) await this.#pending.catch(() => undefined)

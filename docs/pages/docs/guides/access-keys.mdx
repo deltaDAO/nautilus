@@ -1,19 +1,19 @@
 ---
-description: Present credentials and sign DDOs from scripts, CI jobs and MCP servers with an access key an organisation admin issued in the wallet UI. Environment variables, minimal code, CI secrets, MCP servers, revocation, errors and security notes.
+description: Present credentials and sign DDOs from scripts, CI jobs and MCP servers with an access key an organisation admin issued in the wallet UI. Covers environment variables, minimal code, CI secrets, MCP servers, revocation, errors and security notes.
 ---
 
 # Use an access key in scripts, CI and MCP
 
 A script, a CI job or an MCP server has no browser session in the wallet. Instead, an admin of
 your organisation gives it an **access key** (`pxk_…`) with exactly the rights it needs. nautilus
-exchanges the key at the wallet UI's API gateway for short-lived access tokens (`pxt_…`, about
-10 minutes), bound with DPoP to a key that exists only in your process's memory, and uses those
-for every wallet call. The access key itself never goes to a wallet route.
+exchanges the key at the wallet UI's API gateway for access tokens (`pxt_…`) that live about
+10 minutes. DPoP binds each token to a key that exists only in your process's memory. nautilus
+uses these tokens for every wallet call. The access key itself never goes to a wallet route.
 
 Access keys work with nodes that run the native SSI module (walt.id wallet-api2). For a node with a
 policy server, see [credential-gated assets](/docs/guides/identity).
 
-## 1. Get a key from your org admin
+## 1. Get a key from your organisation's admin
 
 An admin of your organisation creates the key on the wallet UI's Access keys page. A new key has
 no rights. The admin turns on each one, so tell them what your script needs.
@@ -32,8 +32,8 @@ the admin rotates the key, because nobody can show it again.
 | Variable | Value |
 | --- | --- |
 | `PONTUSX_ACCESS_KEY` | The key, `pxk_…`. |
-| `PONTUSX_ACCESS_KEY_FILE` | Instead of `PONTUSX_ACCESS_KEY`: a file that holds the key (a mounted secret). Setting both is an error. |
-| `PONTUSX_WALLET_URL` | Your organisation's wallet UI, e.g. `https://wallet.example.org`. The gateway is `<PONTUSX_WALLET_URL>/api/gateway`. |
+| `PONTUSX_ACCESS_KEY_FILE` | A file that holds the key (a mounted secret), instead of `PONTUSX_ACCESS_KEY`. Setting both is an error. |
+| `PONTUSX_WALLET_URL` | Your organisation's wallet UI, for example `https://wallet.example.org`. The gateway is `<PONTUSX_WALLET_URL>/api/gateway`. |
 
 ## 3. Minimal code
 
@@ -50,7 +50,7 @@ const config = { oceanNodeUri: 'https://node.example.org' }
 const credentials = WalletApi2CredentialProvider.fromEnv() // [!code focus]
 
 try {
-  // Optional dry run: what the key may do, before anything is ordered
+  // Optional dry run. Shows what the key may do before you order anything.
   console.log(await credentials.tokenSource.check())
 
   const nautilus = await Nautilus.create(signer, { config, credentials })
@@ -64,13 +64,14 @@ try {
 What happens:
 
 - `fromEnv()` reads the variables once and checks the key's form and checksum offline. A key
-  that was cut or mistyped fails here with `access_key_malformed`, without being sent anywhere.
-- Before a node session is opened, `prepare()` gets a token for the consumer (the address of
-  `signer`) and asks the gateway what the key may do (`GET auth/account`). A key without a
-  wallet for that address, without `present` or without credentials fails here, before
-  anything is ordered or paid.
-- The token is cached and renewed 30 seconds before it expires; concurrent calls share one
-  renewal.
+  that was cut or mistyped fails here with `access_key_malformed`, and nautilus does not send
+  it anywhere.
+- Before nautilus opens a node session, `prepare()` gets a token for the consumer (the address
+  of `signer`) and asks the gateway what the key may do (`GET auth/account`). A key without a
+  wallet for that address, without `present` or without credentials fails here, before you
+  order or pay anything.
+- nautilus caches the token and renews it 30 seconds before it expires. Concurrent calls share
+  one renewal.
 
 To pass the values in code instead of the environment, use
 [`WalletApi2CredentialProvider.withAccessKey`](/docs/api/identity/WalletApi2CredentialProvider#withaccesskey)
@@ -78,8 +79,8 @@ with `gateway` and `accessKey` (or `accessKeyFile`).
 
 ### Publishing with a DID issuer
 
-If the admin allowed **sign DDOs**, sign the DDO with the key's wallet key. The signing key and
-DID come from the gateway (`auth/account`), so you do not have to look them up:
+If the admin allowed **sign DDOs**, sign the DDO with the key's wallet key. The gateway returns
+the signing key and DID (`auth/account`), so you do not have to look them up:
 
 ```ts twoslash
 import { JsonRpcProvider, Wallet } from 'ethers'
@@ -97,14 +98,14 @@ declare const trustedMethods: Map<string, JWK>
 const credentials = WalletApi2CredentialProvider.fromEnv()
 const ddoSigner = WalletApi2VcSigner.fromEnv({
   signer, // its address picks the key's wallet
-  // Trusted public keys of the issuer's verification methods, e.g. from a pinned file
+  // Trusted public keys of the issuer's verification methods, for example from a pinned file
   resolveVerificationKey: (kid) => trustedMethods.get(kid)
 })
 
 const nautilus = await Nautilus.create(signer, { config, credentials, ddoSigner })
 ```
 
-The signer uses a token of its own with the scope `sign_ddo`; the presenting token never
+The signer uses a token of its own with the scope `sign_ddo`. The presenting token never
 carries that scope.
 
 ## 4. In CI
@@ -122,12 +123,12 @@ job runs.
     PONTUSX_WALLET_URL: https://wallet.example.org
 ```
 
-- End the job's token in `finally` with `tokenSource.revoke()` (as above). The key keeps
-  working; only the token ends, so it does not count toward the key's live tokens
-  (`maxLiveTokens`) until it expires.
+- End the job's token in `finally` with `tokenSource.revoke()`, as above. The key keeps
+  working. Only the token ends, so it stops counting toward the key's live tokens
+  (`maxLiveTokens`) now instead of when it expires.
 - Shared runners have changing IPs. If the admin set an IP allowlist, run on runners with
   fixed egress IPs, or the token request fails with `ip_not_allowed`.
-- One token source per process. Parallel jobs are fine up to the key's `maxLiveTokens`
+- Use one token source per process. Parallel jobs work up to the key's `maxLiveTokens`
   (default 20).
 
 ## 5. A local MCP server (stdio)
@@ -151,12 +152,12 @@ variables. Put the key there, not in the server's arguments:
 ```
 
 Use a key with only **present** and only the credentials the agent needs. A local
-agent acts without a confirmation step, so whatever the key allows, the agent can do.
+agent acts without a confirmation step, so the agent can do whatever the key allows.
 
 ## 6. A deployed MCP server
 
-A deployed, long-running MCP server (one per organisation) uses the same access key, handed to
-the server. Nothing in the key is specific to servers. What differs is how the server holds it.
+A deployed, long-running MCP server (one per organisation) uses the same kind of access key,
+handed to the server. Nothing in the key is specific to servers. The difference is how the server holds it.
 
 - Use one key per organisation, with the rights the server's tools need.
 - Mount the key as a secret file and set `PONTUSX_ACCESS_KEY_FILE`, for example
@@ -173,9 +174,9 @@ the server. Nothing in the key is specific to servers. What differs is how the s
   or another `key_*` code), nautilus reads the file once more and continues with the new key,
   without a restart. With `PONTUSX_ACCESS_KEY` instead of a file, restart the server within the
   overlap.
-- A server that serves many users can name the user each call is for, for the organisation's
-  audit log. nautilus sends the value as `X-Access-Key-Actor` on wallet calls. wallet-api2
-  records it as claimed and unverified. It grants nothing.
+- A server with many users can name the user behind each call, for the organisation's audit
+  log. nautilus sends the value as `X-Access-Key-Actor` on wallet calls. wallet-api2 records it
+  as claimed and unverified. It grants nothing.
 
   ```ts
   const credentials = WalletApi2CredentialProvider.fromEnv({
@@ -183,68 +184,69 @@ the server. Nothing in the key is specific to servers. What differs is how the s
   })
   ```
 
-- Never forward the tokens your server receives from its own clients, for example a Keycloak
-  access token, to the wallet, and never put them in `actor`. The server acts with its access
-  key only. This is the no-passthrough rule of the MCP authorization spec.
+- Never forward the tokens your server receives from its own clients to the wallet, for
+  example a Keycloak access token, and never put them in `actor`. The server acts with its
+  access key only. The MCP authorization spec calls this the no-passthrough rule.
 
 ## 7. Revoke
 
 | Call | Ends | Use |
 | --- | --- | --- |
 | `tokenSource.revoke()` | The current token. The key keeps working. | At the end of every job, in `finally`. |
-| `tokenSource.revokeKey()` | The key itself, and all its tokens. Cannot be undone. | When the key leaked. The organisation's audit log records it as revoked by the key holder. |
+| `tokenSource.revokeKey()` | The key itself and all its tokens. You cannot undo it. | When the key leaked. The organisation's audit log records the key as revoked by the key holder. |
 
 An admin can also revoke or rotate the key on the Access keys page.
 
 ## Errors
 
 A failed presentation is a `CredentialPresentationError`. With an access key, `details.code`
-says what failed and `details.hint` who fixes it (`status` and `retryAfter` when known). The
-token source and `WalletApi2VcSigner` throw `WaltIdWalletError` with the same `code` and `hint`.
+says what failed, and `details.hint` says who fixes it. The details also carry `status` and
+`retryAfter` when they are known. The token source and `WalletApi2VcSigner` throw
+`WaltIdWalletError` with the same `code` and `hint`.
 
 | `reason` | `code` | Cause | Who fixes it |
 | --- | --- | --- | --- |
-| `access-key` | `access_key_missing` | `PONTUSX_ACCESS_KEY` (or `…_FILE`) or `PONTUSX_WALLET_URL` not set, or the key file cannot be read | Developer |
-| `access-key` | `access_key_malformed` | The key was cut or mistyped (wrong length, alphabet or checksum), or a `pxt_` token was given | Developer |
-| `access-key` | `invalid_client` | Unknown key or wrong secret | Developer: copy the key again; admin: rotate it |
-| `access-key` | `key_expired`, `key_revoked`, `key_suspended`, `key_disabled` | The key no longer works (suspended when its creator left) | Admin |
+| `access-key` | `access_key_missing` | `PONTUSX_ACCESS_KEY` (or `…_FILE`) or `PONTUSX_WALLET_URL` is not set, or nautilus cannot read the key file | Developer |
+| `access-key` | `access_key_malformed` | The key was cut or mistyped (wrong length, alphabet or checksum), or the value is a `pxt_` token | Developer |
+| `access-key` | `invalid_client` | The gateway does not know the key, or the secret is wrong | Developer copies the key again, or the admin rotates it |
+| `access-key` | `key_expired`, `key_revoked`, `key_suspended`, `key_disabled` | The key no longer works. A key is suspended when its creator left. | Admin |
 | `access-key` | `access_keys_not_allowed_for_organization` | Access keys are off for the organisation | Platform operator |
 | `access-key` | `ip_not_allowed` | This machine's IP is not in the key's allowlist | Admin, or run from an allowed network |
-| `access-key` | `token_invalid`, `token_expired` | The token ended (nautilus gets a new one once by itself) | Admin, if the key was narrowed or rotated |
-| `access-key` | `dpop_invalid`, `dpop_required`, `invalid_target` | Proof or `resource` refused (clock off by more than 60 s, or the gateway's public URL differs) | Developer: check the clock; operator: `ACCESS_KEYS_PUBLIC_URL` |
-| `access-key` | `wrong_endpoint`, `not_found` | The URL is not the API gateway, or the gateway is off | Developer: `PONTUSX_WALLET_URL`; operator: `API_GATEWAY_ENABLED` |
+| `access-key` | `token_invalid`, `token_expired` | The token ended. nautilus gets a new one once by itself. | Admin, if they narrowed or rotated the key |
+| `access-key` | `dpop_invalid`, `dpop_required`, `invalid_target` | The gateway refused the proof or the `resource`. The clock is off by more than 60 s, or the gateway's public URL differs. | Developer checks the clock, or the operator checks `ACCESS_KEYS_PUBLIC_URL` |
+| `access-key` | `wrong_endpoint`, `not_found` | The URL is not the API gateway, or the gateway is off | Developer checks `PONTUSX_WALLET_URL`, or the operator sets `API_GATEWAY_ENABLED` |
 | `access-key` | `organization_mismatch` | The key belongs to another organisation than `organization` | Developer |
-| `out-of-scope` | `consumer_mismatch`, `wallet_not_in_scope`, `wallet_mismatch`, `wallet_required` | The key has no wallet for the address that orders | Developer: order with the key's address; admin: add the wallet |
-| `out-of-scope` | `verifier_unsigned_request` | The node's verifier sent an unsigned presentation request, which wallet-api2 refuses for access keys | Node operator: the verifier must sign its requests |
+| `out-of-scope` | `consumer_mismatch`, `wallet_not_in_scope`, `wallet_mismatch`, `wallet_required` | The key has no wallet for the address that orders | Developer orders with the key's address, or the admin adds the wallet |
+| `out-of-scope` | `verifier_unsigned_request` | The node's verifier sent an unsigned presentation request, which wallet-api2 refuses for access keys | Node operator makes the verifier sign its requests |
 | `out-of-scope` | `credential_not_in_scope` | A credential the asset asks for is not in the key's scope | Admin |
 | `out-of-scope` | `invalid_scope`, `scope_not_enabled`, `ddo_signing_disabled` | The key may not present, or may not sign DDOs | Admin |
 | `out-of-scope` | `did_web_holder_disabled` | Presenting or signing as the organisation is off for the key | Admin |
-| `out-of-scope` | `presentation_budget_exhausted` | The key's daily limit is used up | Admin, or wait |
+| `out-of-scope` | `presentation_budget_exhausted` | The key has used up its daily limit | Admin, or wait |
 | `no-matching-credential` | `no_presentable_credentials` | The key has no credentials in its scope | Admin |
-| `wallet-failed` | `rate_limited` | Too many requests; wait `retryAfter` seconds | Developer |
+| `wallet-failed` | `rate_limited` | Too many requests. Wait `retryAfter` seconds. | Developer |
 | `wallet-failed` | `gateway_unreachable` | DNS, connection or TLS to the wallet UI failed | Developer or operator |
-| `wallet-failed` | `timeout`, `network_error` | The request timed out or the connection dropped | Developer: retry, or raise `timeoutMs` |
+| `wallet-failed` | `timeout`, `network_error` | The request timed out or the connection dropped | Developer retries or raises `timeoutMs` |
 | `wallet-failed` | `signer_failed` | The chain signer could not give its address | Developer |
 | `wallet-failed` | `access_keys_unavailable` | wallet-api2 cannot issue tokens right now | Operator |
 
 nautilus never retries `invalid_client` or a `key_*` refusal by itself. The token source
 remembers the refusal and answers it again without sending the key. With
-`PONTUSX_ACCESS_KEY_FILE` it first reads the file once more, in case the key was rotated.
+`PONTUSX_ACCESS_KEY_FILE` it first reads the file once more, in case the admin rotated the key.
 After an admin fixes the key, create a new token source.
 
 ## Cancelling
 
-`getToken`, `authorize`, `check` and `revoke` take an `AbortSignal`, and every request is
-bounded by `timeoutMs` (default 30 s, 1 to 2147483647 ms). `prepare()` and `present()` of the
-provider take no signal. `timeoutMs` bounds each of their requests.
+`getToken`, `authorize`, `check` and `revoke` take an `AbortSignal`. `timeoutMs` bounds every
+request (default 30 s, 1 to 2147483647 ms). The provider's `prepare()` and `present()` take no
+signal. `timeoutMs` bounds each of their requests.
 
 ## Security notes
 
 - A key may present its credentials to any verifier that signs its requests. wallet-api2
   records the verifier's `client_id` and origin in the key's activity for every presentation.
-  Limit what a leaked key can disclose with the credentials you put in its scope.
+  The credentials you put in the key's scope limit what a leaked key can disclose.
 - The key is a bearer secret. Anyone who has it can get tokens until it expires, from any
-  IP the allowlist permits, with a DPoP key of their own. Keep it in a secret manager, give it
+  IP the allowlist permits, with a DPoP key of their own. Keep it in a secret manager. Give it
   the fewest rights, an IP allowlist and a short expiry, and revoke it at once if it leaks.
 - nautilus sends the key only in the body of the token request (and of `revokeKey()`) to
   `<PONTUSX_WALLET_URL>/api/gateway`, over `https://`, and never after a redirect. Plain

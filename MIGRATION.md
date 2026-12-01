@@ -74,13 +74,13 @@ credentials: new WalletApi2CredentialProvider({
   token: process.env.HANKO_TOKEN
 })
 
-// After: PONTUSX_ACCESS_KEY and PONTUSX_WALLET_URL (short-lived DPoP-bound tokens, renewed by nautilus)
+// After: reads PONTUSX_ACCESS_KEY and PONTUSX_WALLET_URL. nautilus renews the short-lived, DPoP-bound tokens.
 credentials: WalletApi2CredentialProvider.fromEnv()
 ```
 
 The gateway is the wallet UI's URL plus `/api/gateway`, not the wallet-api2 URL. Remove the
-copied token from the pipeline's secrets. Setup, CI and MCP guidance:
-"Use an access key in scripts, CI and MCP" in the docs.
+copied token from the pipeline's secrets. The docs guide "Use an access key in scripts, CI
+and MCP" covers setup, CI and MCP servers.
 
 `CredentialPresentationReason` gains `access-key` and `out-of-scope`. An exhaustive `switch`
 over it needs two more cases. The address sign-in (`withAddressSignIn`, `AddressSignIn`, the

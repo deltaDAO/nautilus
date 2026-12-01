@@ -1,11 +1,12 @@
 ---
-description: WalletApi2VcSigner signs the DDO with a walt.id wallet-api2 key, authenticated by an org-issued access key with the right to sign DDOs, so scripts can publish with a DID issuer. Options and the DDO shape wallet-api2 accepts.
+description: WalletApi2VcSigner signs the DDO with a walt.id wallet-api2 key, authenticated by an org-issued access key with the right to sign DDOs, so scripts can publish with a DID issuer. Covers options and the DDO shape wallet-api2 accepts.
 ---
 
 # WalletApi2VcSigner
 
-Sign the DDO with a key held in walt.id wallet-api2 (`POST /wallet/{walletId}/keys/{keyId}/sign`),
-authenticated by an [access key](/docs/guides/access-keys) whose admin allowed **sign DDOs**.
+`WalletApi2VcSigner` signs the DDO with a key held in walt.id wallet-api2
+(`POST /wallet/{walletId}/keys/{keyId}/sign`). An [access key](/docs/guides/access-keys)
+authenticates the requests, and the key's admin must have allowed **sign DDOs** on it.
 The asset's `issuer` is then a DID of the key's wallet, as when the market publishes.
 
 ## Usage
@@ -46,67 +47,63 @@ from the environment, as the provider does.
 
 The signer makes its own [`AccessKeyTokenSource`](/docs/api/identity/AccessKeyTokenSource)
 with the scope `sign_ddo` (`ddoSigner.tokenSource`), so the presenting token never carries it.
-`getIssuer()`, which publish and edit call before minting, asks `GET auth/account` whether the
-key may sign DDOs and takes the wallet key and DID from its `signing` identity: you need not
-look them up. Signing as the organisation's did:web needs "present as the organisation" on the
-key, unless that DID is the key's own signing DID.
+Publish and edit call `getIssuer()` before minting. It asks `GET auth/account` whether the key
+may sign DDOs, and takes the wallet key and DID from the answer's `signing` identity. You do
+not need to look them up. Signing as the organisation's did:web needs "present as the
+organisation" on the key, unless that DID is the key's own signing DID.
 
 ## Options of `withAccessKey`
 
 | Option | Type | Purpose |
 | --- | --- | --- |
-| `gateway`, `accessKey` or `accessKeyFile`, `walletId`, `address`, `organization`, `actor`, `resource`, `dpopSigner`, `allowInsecureTransport`, `timeoutMs`, `fetchImpl` | | As for [`AccessKeyTokenSource`](/docs/api/identity/AccessKeyTokenSource). |
-| `signer` | `Signer` | The chain signer that publishes: its address picks the key's wallet when `address` and `walletId` are not given. wallet-api2 signs a DDO only for the token's address. |
-| `keyId` | `string` | Default: `signing.keyId` of `auth/account`. |
-| `issuer` | `string` | Default: `signing.did` of `auth/account`. |
-| `resolveVerificationKey` | Function | Required. Return the trusted public JWK authorised by the issuer for this exact verification method DID URL, or `undefined` for an unknown or unauthorised method. Throw or reject if the lookup fails. |
+| `gateway`, `accessKey` or `accessKeyFile`, `walletId`, `address`, `organization`, `actor`, `resource`, `dpopSigner`, `allowInsecureTransport`, `timeoutMs`, `fetchImpl` | | The same as for [`AccessKeyTokenSource`](/docs/api/identity/AccessKeyTokenSource). |
+| `signer` | `Signer` | The chain signer that publishes. Its address picks the key's wallet when you give neither `address` nor `walletId`. wallet-api2 signs a DDO only for the token's address. |
+| `keyId` | `string` | Defaults to `signing.keyId` from `auth/account`. |
+| `issuer` | `string` | Defaults to `signing.did` from `auth/account`. |
+| `resolveVerificationKey` | Function | Required. Return the trusted public JWK that the issuer authorised for this exact verification method DID URL, or `undefined` for an unknown or unauthorised method. Throw or reject if the lookup fails. |
 
 `new WalletApi2VcSigner({ tokenSource, keyId?, issuer?, resolveVerificationKey, walletId?, walletApi?, … })`
-takes any `WalletApi2TokenSource`; with one that cannot tell its signing identity (a Hanko
-token), `keyId`, `issuer` and `walletApi` are required.
+takes any `WalletApi2TokenSource`. With a source that cannot tell its signing identity, such as
+a Hanko token, you must pass `keyId`, `issuer` and `walletApi`.
 
 ## The document it signs
 
-For access tokens wallet-api2 signs only the market's DDO credential: top-level `@context`,
-`id`, `type` (`['VerifiableCredential']`), `issuer`, `version`, `credentialSubject` and
-`additionalDdos`, and in `credentialSubject` only `chainId`, `nftAddress`, `metadata`,
-`services`, `credentials`, `license`, `dataspace` and `stats`. So, unlike the other signers,
-it adds no `iss`, `sub` or `jti`.
+For access tokens wallet-api2 signs only the market's DDO credential. That covers top-level
+`@context`, `id`, `type` (`['VerifiableCredential']`), `issuer`, `version`, `credentialSubject`
+and `additionalDdos`, and in `credentialSubject` only `chainId`, `nftAddress`, `metadata`,
+`services`, `credentials`, `license`, `dataspace` and `stats`. Unlike the other signers, this
+signer adds no `iss`, `sub` or `jti`.
 
-`prepareDocument(ddo)` returns the DDO in that shape (it leaves out `credentialSubject.id`,
-`credentialSubject.version` and indexer fields). `publish()` and `edit()` call it before they
-validate, so the document that is validated, signed and returned in `PublishResponse.ddo` is
-one document. `sign()` refuses a DDO with other fields before sending it.
+`prepareDocument(ddo)` returns the DDO in that shape. It leaves out `credentialSubject.id`,
+`credentialSubject.version` and indexer fields. `publish()` and `edit()` call it before they
+validate, so they validate, sign and return (in `PublishResponse.ddo`) the same document.
+`sign()` refuses a DDO with other fields before sending it.
 
-The answer must be a compact JWS of exactly the posted credential, with a `kid` of the
-issuer's DID document (`<issuer>#…`), a signature that verifies with that method's trusted public key, and a header and signature within
-`JWS_SIGNING_ALLOWANCE` (1024 characters); the publish flow then checks the payload against
-the validated DDO, as for every signer.
+wallet-api2 must answer with a compact JWS of exactly the posted credential. Its `kid` must
+belong to the issuer's DID document (`<issuer>#…`), and its signature must verify with that
+method's trusted public key. The header and signature must fit within `JWS_SIGNING_ALLOWANCE`
+(1024 characters). The publish flow then checks the payload against the validated DDO, as it
+does for every signer.
 
-The field lists are exported as `WALLET_API2_DDO_FIELDS` and `WALLET_API2_DDO_SUBJECT_FIELDS`,
-for code that builds such a document itself.
+nautilus exports the field lists as `WALLET_API2_DDO_FIELDS` and
+`WALLET_API2_DDO_SUBJECT_FIELDS`, for code that builds such a document itself.
 
 ## Errors
 
-Every error is a `WaltIdWalletError` with `code` and a `hint` that says who fixes it:
+Every error is a `WaltIdWalletError` with `code` and a `hint` that says who fixes it.
 
-- `code: 'ddo_signing_disabled'` or `'scope_not_enabled'`: the key may not sign DDOs, or the
-  token has no `sign_ddo` scope (checked before anything is minted); `invalid_scope` at the
-  token endpoint when the key lacks the action;
-- `code: 'not_a_ddo'`: the DDO has fields wallet-api2 does not sign (call `prepareDocument()`
-  first; refused before anything is sent);
-- `code: 'ddo_publisher_mismatch'`, `'ddo_shape_invalid'`: wallet-api2's DDO gate refused it;
-- `code: 'issuer_mismatch'`: the DDO declares another issuer than the signer's;
-- `code: 'did_web_holder_disabled'`: the issuer is the organisation's did:web and "present as
-  the organisation" is off for the key;
-- `code: 'wallet_mismatch'`: `walletId` is not the token's wallet;
-- `code: 'signer_failed'`: the chain signer could not give its address;
-- `code: 'verification_key_lookup_failed'`: the key lookup threw or rejected;
-- `code: 'signature_invalid'`: the answer is not a JWS nautilus accepts: a header with members
-  other than `alg`, `kid` and `typ` (no `crit`, `b64`, `jwk`), an algorithm that is not a JOSE
-  signature algorithm (`none`, `HS256`), a `kid` outside the issuer's DID document, a payload
-  with a duplicate key or other than the posted credential, or a header and signature over
-  `JWS_SIGNING_ALLOWANCE`;
-- no `code`, `status` 400 or 404: wallet-api2's own refusal ("Key not found"), with a hint to
-  check `keyId`, `walletId` and the issuer;
-- the access-key codes of the [guide's error table](/docs/guides/access-keys#errors).
+| `code` | Cause |
+| --- | --- |
+| `ddo_signing_disabled`, `scope_not_enabled` | The key may not sign DDOs, or the token has no `sign_ddo` scope. The signer checks this before publish mints anything. |
+| `invalid_scope` | The token endpoint refused the token request because the key lacks the action. |
+| `not_a_ddo` | The DDO has fields wallet-api2 does not sign. The signer refuses it before sending anything. Call `prepareDocument()` first. |
+| `ddo_publisher_mismatch`, `ddo_shape_invalid` | wallet-api2's DDO gate refused the DDO. |
+| `issuer_mismatch` | The DDO declares another issuer than the signer's. |
+| `did_web_holder_disabled` | The issuer is the organisation's did:web, and "present as the organisation" is off for the key. |
+| `wallet_mismatch` | `walletId` is not the token's wallet. |
+| `signer_failed` | The chain signer could not give its address. |
+| `verification_key_lookup_failed` | The key lookup threw or rejected. |
+| `signature_invalid` | The answer is not a JWS that nautilus accepts. nautilus refuses a header with members other than `alg`, `kid` and `typ` (no `crit`, `b64`, `jwk`), and an algorithm that is not a JOSE signature algorithm (`none`, `HS256`). It also refuses a `kid` outside the issuer's DID document, a payload with a duplicate key or other than the posted credential, and a header and signature over `JWS_SIGNING_ALLOWANCE`. |
+| No `code`, `status` 400 or 404 | wallet-api2 refused the request itself ("Key not found"). The hint says to check `keyId`, `walletId` and the issuer. |
+
+The access-key codes of the [guide's error table](/docs/guides/access-keys#errors) apply too.

@@ -1,14 +1,14 @@
 /**
- * Signing the DDO credential with a key held in walt.id wallet-api2
- * (`POST /wallet/{walletId}/keys/{keyId}/sign`), as the pontusx market does, for scripts
- * and CI jobs with an org-issued access key whose scope allows signing DDOs (`sign_ddo`).
+ * Signs the DDO credential with a key held in walt.id wallet-api2
+ * (`POST /wallet/{walletId}/keys/{keyId}/sign`), as the pontusx market does. Scripts and CI
+ * jobs use it with an org-issued access key whose scope allows signing DDOs (`sign_ddo`).
  *
- * For access tokens wallet-api2 signs DDO credentials only, in the market's shape (its DDO
- * gate): top-level `@context`, `id`, `type` (`['VerifiableCredential']`), `issuer`,
- * `version`, `credentialSubject` and `additionalDdos`, nothing else (so none of the JWT
- * claims `iss`, `sub`, `jti` the other signers add), and a `credentialSubject` with only the
- * DDO's own fields. `prepareDocument` gives the publish flow that shape before it validates,
- * so what is validated is what is signed.
+ * For access tokens, wallet-api2's DDO gate signs DDO credentials only in the market's shape.
+ * The top level holds `@context`, `id`, `type` (`['VerifiableCredential']`), `issuer`,
+ * `version`, `credentialSubject` and `additionalDdos`, and nothing else. So the credential
+ * carries none of the JWT claims `iss`, `sub` and `jti` that the other signers add.
+ * `credentialSubject` holds only the DDO's own fields. `prepareDocument` gives the publish
+ * flow that shape before it validates, so the flow signs the document it validated.
  */
 import { createPublicKey, verify } from 'node:crypto'
 import type { Signer } from 'ethers'
@@ -72,8 +72,8 @@ const COMPACT_JWS = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/
 
 export interface WalletApi2VcSignerOptions {
   /**
-   * Where the requests get their authorization: an `AccessKeyTokenSource` with the scope
-   * `sign_ddo` (`WalletApi2VcSigner.withAccessKey` makes one), or any
+   * The token source that authorizes the requests. Use an `AccessKeyTokenSource` with the
+   * scope `sign_ddo` (`WalletApi2VcSigner.withAccessKey` makes one), or any
    * `WalletApi2TokenSource`. With a source that cannot tell its signing identity (a Hanko
    * token), pass `keyId`, `issuer`, `walletId` and `walletApi`.
    */
@@ -82,14 +82,14 @@ export interface WalletApi2VcSignerOptions {
     check?(signal?: AbortSignal): Promise<AccessKeyAccount>
   }
   /**
-   * The wallet key to sign with (wallet-api2's key id). Default for an access key: the key
-   * `GET auth/account` names (`signing.keyId`).
+   * The wallet key to sign with (wallet-api2's key id). With an access key, it defaults to
+   * the key that `GET auth/account` names (`signing.keyId`).
    */
   keyId?: string
   /**
-   * The DID the credential is issued as: a DID of the key's wallet whose verification
-   * methods include `keyId`'s key. Default for an access key: `signing.did` of
-   * `GET auth/account`. The organisation's did:web needs "present as the organisation" on
+   * The DID that issues the credential. It must be a DID of the key's wallet whose
+   * verification methods include `keyId`'s key. With an access key, it defaults to
+   * `signing.did` of `GET auth/account`. The organisation's did:web needs "present as the organisation" on
    * the key.
    */
   issuer?: string
@@ -101,9 +101,9 @@ export interface WalletApi2VcSignerOptions {
   resolveVerificationKey: (
     kid: string
   ) => JWK | undefined | Promise<JWK | undefined>
-  /** Default: the wallet of the token. */
+  /** Defaults to the token's wallet. */
   walletId?: string
-  /** Default: the token source's gateway (`tokenSource.endpoint`). */
+  /** Defaults to the token source's gateway (`tokenSource.endpoint`). */
   walletApi?: string
   allowInsecureTransport?: boolean
   timeoutMs?: number
@@ -203,10 +203,10 @@ function signingError(message: string, hint: string): WaltIdWalletError {
 /** Signs DDOs with a wallet-api2 key, authenticated by an access key (or another token source). */
 export class WalletApi2VcSigner implements DdoSigner {
   /**
-   * A signer for an org-issued access key: its own token source with the scope `sign_ddo`
-   * (a separate token from the presenting one), and the signing key and issuer DID from
-   * `GET auth/account` unless `keyId` and `issuer` are given. `signer.tokenSource` is the
-   * source, to `check()` or `revoke()`.
+   * Creates a signer for an org-issued access key. The signer gets its own token source with
+   * the scope `sign_ddo`, so its token is separate from the presenting one. It takes the
+   * signing key and issuer DID from `GET auth/account` unless you give `keyId` and `issuer`.
+   * Call `check()` or `revoke()` on `signer.tokenSource`.
    */
   static withAccessKey(
     options: WalletApi2VcSignerAccessKeyOptions
@@ -242,8 +242,8 @@ export class WalletApi2VcSigner implements DdoSigner {
   }
 
   /**
-   * `withAccessKey` with the key from `PONTUSX_ACCESS_KEY` and the wallet UI from
-   * `PONTUSX_WALLET_URL`, or from `env`.
+   * Calls `withAccessKey` with the key from `PONTUSX_ACCESS_KEY` (or the file in
+   * `PONTUSX_ACCESS_KEY_FILE`) and the wallet UI from `PONTUSX_WALLET_URL`, or from `env`.
    */
   static fromEnv(
     options: Omit<
@@ -334,9 +334,9 @@ export class WalletApi2VcSigner implements DdoSigner {
   }
 
   /**
-   * The issuer DID. With an access key, also the pre-flight: asks `GET auth/account` whether
-   * the key may sign DDOs and with which wallet key and DID, so a key without that grant
-   * fails before anything is minted.
+   * Returns the issuer DID. With an access key, it also runs the pre-flight. It asks
+   * `GET auth/account` whether the key may sign DDOs, and with which wallet key and DID, so a
+   * key without that grant fails before publish mints anything.
    */
   async getIssuer(): Promise<string> {
     return (await this.identity()).issuer
@@ -428,9 +428,9 @@ export class WalletApi2VcSigner implements DdoSigner {
   }
 
   /**
-   * `ddo` with only the fields wallet-api2 signs: the other top-level fields (indexer
-   * data) and the `credentialSubject` fields outside its list (`id`, `version`, which the
-   * node does not need) are left out.
+   * Returns `ddo` with only the fields wallet-api2 signs. It leaves out the other top-level
+   * fields (indexer data) and the `credentialSubject` fields outside its list (`id` and
+   * `version`, which the node does not need).
    */
   prepareDocument(ddo: Record<string, unknown>): Record<string, unknown> {
     const shaped: Record<string, unknown> = {}

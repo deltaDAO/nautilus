@@ -482,7 +482,7 @@ export const sidebar = {
       items: [
         { text: 'Credential-gated assets', link: '/docs/guides/identity' },
         {
-          text: 'Access keys: scripts, CI and MCP',
+          text: 'Access keys for scripts, CI and MCP',
           link: '/docs/guides/access-keys'
         },
         {
