@@ -8,7 +8,7 @@ import {
   generateKeyPair,
   jwtVerify
 } from 'jose'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
   AccessKeyTokenSource,
   actorProblem
@@ -1216,10 +1216,11 @@ describe('AccessKeyTokenSource: environment and printing', () => {
 
 describe('AccessKeyTokenSource: deployed MCP servers', () => {
   it('reads PONTUSX_ACCESS_KEY_FILE, refuses both variables, and never prints the path or key', async () => {
-    const { mkdtempSync, writeFileSync } = await import('node:fs')
+    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
     const { join } = await import('node:path')
     const { tmpdir } = await import('node:os')
     const dir = mkdtempSync(join(tmpdir(), 'pxk-'))
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
     const file = join(dir, 'access-key')
     writeFileSync(file, `${ACCESS_KEY}\n`)
     const tokens = AccessKeyTokenSource.fromEnv({
@@ -1254,11 +1255,13 @@ describe('AccessKeyTokenSource: deployed MCP servers', () => {
   })
 
   it('picks up a rotated key from the file once the old one is refused', async () => {
-    const { mkdtempSync, writeFileSync } = await import('node:fs')
+    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
     const { join } = await import('node:path')
     const { tmpdir } = await import('node:os')
     const { makeAccessKey } = await import('../mocks/apiGateway.js')
-    const file = join(mkdtempSync(join(tmpdir(), 'pxk-')), 'key')
+    const dir = mkdtempSync(join(tmpdir(), 'pxk-'))
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+    const file = join(dir, 'key')
     writeFileSync(file, ACCESS_KEY)
     const gateway = mockGateway()
     const tokens = new AccessKeyTokenSource({
