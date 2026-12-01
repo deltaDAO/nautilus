@@ -30,6 +30,7 @@ import {
   networkFailureCode,
   plainJsonError,
   quoteText,
+  retryAfterSeconds,
   timeoutOption
 } from './gatewayErrors.js'
 
@@ -537,26 +538,29 @@ export class WalletApi2HttpClient implements WalletApi2 {
     let response = await this.send(path, url, method, body, signal)
 
     // A 401 is retried at most once, and only when a new attempt can succeed:
-    //   - token_invalid / token_expired (or WWW-Authenticate error="invalid_token"): the
-    //     source signs in again;
+    //   - token_invalid / token_expired: the source signs in again. A coded 401 is read by
+    //     its code; `WWW-Authenticate: … error="invalid_token"` counts only without one,
+    //     so `dpop_required` or `access_key_not_accepted_here` never fetch a new token;
     //   - dpop_invalid: the same token with a fresh proof (a clock step, a replayed jti);
     //   - anything else (a fixed Hanko token, an unknown 401) is not retried.
     // A 401 without the gateway's coded answer is no API gateway: that is reported
     // before any retry.
     if (response.status === 401 && this.source) {
       const refusal = gatewayRefusal(response.body)
-      const invalidToken =
-        refusal?.code === 'token_invalid' ||
-        refusal?.code === 'token_expired' ||
-        /error="?invalid_token"?/i.test(response.wwwAuthenticate ?? '')
+      const invalidToken = refusal
+        ? refusal.code === 'token_invalid' || refusal.code === 'token_expired'
+        : /error="?invalid_token"?/i.test(response.wwwAuthenticate ?? '')
       const dpop = response.scheme === 'DPoP'
       if (dpop && !refusal) throw this.wrongEndpoint(path, response.status)
       if (invalidToken) {
         this.source.invalidate(response.token)
+        // The retry's authorization is fetched once, and that same one is sent: a
+        // refreshing callback is not asked twice.
+        const retry = await this.authorize(method, url, path, signal)
         const renews =
-          this.source.authorize !== undefined ||
-          (await this.source.getToken()) !== response.token
-        if (renews) response = await this.send(path, url, method, body, signal)
+          this.source.authorize !== undefined || retry.token !== response.token
+        if (renews)
+          response = await this.send(path, url, method, body, signal, retry)
       } else if (dpop && refusal?.code === 'dpop_invalid')
         response = await this.send(path, url, method, body, signal)
     }
@@ -579,7 +583,7 @@ export class WalletApi2HttpClient implements WalletApi2 {
         (response.status === 401 || (response.status === 404 && !plain))
       )
         throw this.wrongEndpoint(path, response.status)
-      const retryAfter = Number(response.retryAfter)
+      const retryAfter = retryAfterSeconds(response.retryAfter)
       // A proxy's 429 (nginx) has no coded body; it is still a rate limit.
       const code =
         refusal?.code ?? (response.status === 429 ? 'rate_limited' : undefined)
@@ -608,9 +612,7 @@ export class WalletApi2HttpClient implements WalletApi2 {
         {
           ...(code ? { code } : {}),
           ...(hint ? { hint } : {}),
-          ...(Number.isFinite(retryAfter) && retryAfter >= 0
-            ? { retryAfter }
-            : {})
+          ...(retryAfter !== undefined ? { retryAfter } : {})
         }
       )
     }
@@ -642,12 +644,18 @@ export class WalletApi2HttpClient implements WalletApi2 {
     url: string,
     method: 'GET' | 'POST',
     body: unknown,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    authorization?: { token: string; headers: Record<string, string> }
   ): Promise<
     Awaited<ReturnType<typeof fetchText>> & { token: string; scheme: string }
   > {
-    const { token, headers } = await this.authorize(method, url, path, signal)
-    const scheme = /^DPoP\s/i.test(headers.Authorization ?? '')
+    const { token, headers } =
+      authorization ?? (await this.authorize(method, url, path, signal))
+    // A source may write header names in any case (`authorization`, `dpop`).
+    const authorizationHeader = Object.entries(headers).find(
+      ([name]) => name.toLowerCase() === 'authorization'
+    )?.[1]
+    const scheme = /^DPoP\s/i.test(authorizationHeader ?? '')
       ? 'DPoP'
       : 'Bearer'
 
