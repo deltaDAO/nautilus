@@ -23,14 +23,14 @@ const status = await node.getNodeStatus()
 
 ## Which node
 
-nautilus 2.0.0-beta.1 works with
+From 2.0.0-beta.4, nautilus supports nodes that check credentials with the native SSI
+module (pontusx-node: ocean-node with walt.id verifier-api2). See
+[SSI commands](#ssi-commands). Nodes with a policy server, such as
 [OceanProtocolEnterprise ocean-node](https://github.com/OceanProtocolEnterprise/ocean-node)
-**4.2.x**, unmodified. Upstream `oceanprotocol/ocean-node` 4.0 and 4.2 do not resolve remote
-DDOs, so they do not index assets published with nautilus.
-
-nautilus also works with nodes that check credentials with the native SSI module
-(pontusx-node: ocean-node with walt.id verifier-api2) instead of a policy server; see
-[SSI commands](#ssi-commands).
+4.2.x, need `2.0.0-beta.3`. See
+[Upgrading to 2.0.0-beta.4](/docs/migration#upgrading-to-200-beta4). Upstream
+`oceanprotocol/ocean-node` 4.0 and 4.2 do not resolve remote DDOs, so they do not index
+assets published with nautilus.
 
 With an IPFS remote store, the node also needs an IPFS gateway (`IPFS_GATEWAY`) that can
 fetch your store's content — see [remote stores](/docs/guides/remote-stores#storage-options).
@@ -198,10 +198,11 @@ const result = await node.validateRemote(ddo) // [!code focus]
 ## SSI commands
 
 A node checks verifiable credentials either with a policy server or with the native SSI
-module. nautilus tells them apart from the node's status:
+module. From 2.0.0-beta.4, nautilus supports the native SSI module. Policy-server nodes (OceanProtocolEnterprise ocean-node) need `2.0.0-beta.3`.
+nautilus reads the node's status to pick the flow:
 
 - a node whose status has an `ssi` block gets the native flow (`ssiInitiate`, `ssiStatus`);
-- a node without one gets the policy-server flow, unchanged;
+- a node without one gets the policy-server flow, which needs `2.0.0-beta.3`;
 - when the status cannot be read, a service whose asset or service has an `SSIpolicyV2`
   entry gets the native flow.
 

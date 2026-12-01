@@ -35,9 +35,11 @@ For example, you can easily start compute jobs, monitor their progress, and retr
 ### Credential-gated data
 
 Some data cannot simply be sold to anyone — it has to go to a party who can prove something
-about themselves. nautilus handles that end to end: declare which verifiable credentials an
-asset requires, and on the consuming side nautilus drives the whole exchange with the policy
-server and the walt.id wallet, so a gated asset is no harder to consume than an open one.
+about themselves. nautilus handles that end to end. The publisher declares which verifiable
+credentials an asset requires. On the consuming side, nautilus runs the exchange with the
+node's native SSI module and walt.id wallet-api2, so a gated asset is no harder to consume
+than an open one. Nodes with a policy server (OceanProtocolEnterprise ocean-node) need
+`2.0.0-beta.3`.
 
 See [Credential-gated assets](/docs/guides/identity).
 
@@ -46,9 +48,10 @@ See [Credential-gated assets](/docs/guides/identity).
 nautilus v2 targets the current Ocean stack: `@oceanprotocol/lib` 10.x, ethers v6,
 **ocean-node** in place of the separate Aquarius and Provider services, and **DDO v5** —
 where an asset is a W3C Verifiable Credential — with types and validation from
-`@oceanprotocol/ddo-js`. It works with
-[OceanProtocolEnterprise ocean-node](https://github.com/OceanProtocolEnterprise/ocean-node)
-4.2.x.
+`@oceanprotocol/ddo-js`. From 2.0.0-beta.4, nautilus supports nodes with the native SSI
+module, such as pontusx-node. Nodes with a policy server, such as
+[OceanProtocolEnterprise ocean-node](https://github.com/OceanProtocolEnterprise/ocean-node),
+need `2.0.0-beta.3`. See [Upgrading to 2.0.0-beta.4](/docs/migration#upgrading-to-200-beta4).
 
 ```mermaid
 flowchart TD
@@ -57,7 +60,7 @@ flowchart TD
   ON --> CHAIN["chain - NFTs, datatokens, escrow"]
   ON --> IDX["indexer - metadata search"]
   ON --> C2D["compute-to-data"]
-  ON -.->|gated assets| PS["policy server"]
+  ON -.->|gated assets| PS["walt.id verifier-api2"]
   NAUT -.->|encrypted DDO| STORE["remote store - IPFS or S3"]
 ```
 

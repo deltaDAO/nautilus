@@ -120,6 +120,25 @@ It defaults to `en` / `ltr`.
 
 Address lists work as they did in v1. Verifiable-credential gating is new in DDO v5.
 
+For a node with the native SSI module (pontusx-node), gate with
+[`addSsiPolicyV2`](/docs/api/assetbuilder/addSsiPolicyV2). It writes an `SSIpolicyV2` value
+with a DCQL query, and checks it against the node's rules as it is added.
+
+```ts twoslash
+import { AssetBuilder } from '@deltadao/nautilus'
+const gatedV2 = new AssetBuilder()
+// ---cut---
+gatedV2.addSsiPolicyV2({ // [!code focus]
+  version: '2', // [!code focus]
+  dcql: { credentials: [{ id: 'pid', format: 'dc+sd-jwt', meta: { vct_values: ['urn:eu.europa.ec.eudi:pid:1'] } }] }, // [!code focus]
+  vcPolicies: ['signature', 'expiration', 'revocation'] // [!code focus]
+}) // [!code focus]
+```
+
+Policy-server nodes (OceanProtocolEnterprise ocean-node) need `2.0.0-beta.3`. With that
+version, gate with `addRequestCredentials`, `setVcPolicies` and `setVpPolicies`, which write
+the policy server's `SSIpolicy`:
+
 ```ts twoslash
 import { AssetBuilder, CredentialListTypes } from '@deltadao/nautilus'
 const gated = new AssetBuilder()
@@ -149,22 +168,6 @@ stops only consumers who use a normal wallet: anyone who builds their own presen
 it with a self-issued credential of another type. An allow list containing `'*'` therefore
 leaves no gate at all, so list the allowed addresses explicitly.
 See the [known limitation](/docs/guides/identity#known-limitation-credentials-of-another-type).
-
-For a node with the native SSI module (pontusx-node), gate with
-[`addSsiPolicyV2`](/docs/api/assetbuilder/addSsiPolicyV2) instead: an `SSIpolicyV2` value with
-a DCQL query, checked against the node's rules as it is added. `addRequestCredentials`,
-`setVcPolicies` and `setVpPolicies` write the policy server's `SSIpolicy`.
-
-```ts twoslash
-import { AssetBuilder } from '@deltadao/nautilus'
-const gatedV2 = new AssetBuilder()
-// ---cut---
-gatedV2.addSsiPolicyV2({ // [!code focus]
-  version: '2', // [!code focus]
-  dcql: { credentials: [{ id: 'pid', format: 'dc+sd-jwt', meta: { vct_values: ['urn:eu.europa.ec.eudi:pid:1'] } }] }, // [!code focus]
-  vcPolicies: ['signature', 'expiration', 'revocation'] // [!code focus]
-}) // [!code focus]
-```
 
 See [Credential-gated assets](/docs/guides/identity) for the whole picture, including the
 consumer side.

@@ -30,6 +30,9 @@ See [`create`](/docs/api/nautilus/create) for the full option reference.
 
 ### The two-step bootstrap
 
+This applies to `WaltIdCredentialProvider`, the provider for nodes with a policy server.
+Policy-server nodes (OceanProtocolEnterprise ocean-node) need `2.0.0-beta.3`. `WalletApi2CredentialProvider` takes no node client and needs no bootstrap.
+
 The `credentials` option needs an `OceanNodeClient`. You can
 [construct one](/docs/api/node/OceanNodeClient) yourself with the node URI, chain id and
 auth, but the simplest way is to let an instance resolve all of that from the signer and
@@ -66,7 +69,7 @@ and builds a client; it sends no transaction. The remote store needs no bootstra
 | `config` | `Partial<Config>` | Overrides merged over the chain config resolved from the signer's network. `oceanNodeUri` is effectively required. |
 | `remoteStore` | `RemoteStore` | Where the encrypted DDO envelope is stored. **Required to publish** — nautilus writes an encrypted `{remote}` pointer on chain, not the document. Use `IpfsRemoteStore` or `S3RemoteStore`; `NodePersistentRemoteStore` is rejected. See [remote stores](/docs/guides/remote-stores). |
 | `ddoSigner` | `DdoSigner` | Signs the DDO as a verifiable credential. Defaults to the Ethereum key (`ETH-EIP191`). See [signing](/docs/guides/signing). |
-| `credentials` | `CredentialProvider` | Answers the presentation request of an asset whose credentials ask for one: a [`WalletApi2CredentialProvider`](/docs/api/identity/WalletApi2CredentialProvider) for a node with the native SSI module (`SSIpolicyV2`), a [`WaltIdCredentialProvider`](/docs/api/identity/WaltIdCredentialProvider) for a node with a policy server (`SSIpolicy`). Not needed for address-only gates. See [credential-gated assets](/docs/guides/identity). |
+| `credentials` | `CredentialProvider` | Answers the presentation request of an asset whose credentials ask for one: a [`WalletApi2CredentialProvider`](/docs/api/identity/WalletApi2CredentialProvider) for a node with the native SSI module (`SSIpolicyV2`), a [`WaltIdCredentialProvider`](/docs/api/identity/WaltIdCredentialProvider) for a node with a policy server (`SSIpolicy`), which needs `2.0.0-beta.3`. Not needed for address-only gates. See [credential-gated assets](/docs/guides/identity). |
 | `ssiStatusPolling` | `{ attempts?, intervalMs? }` | Nodes with the native SSI module: how many times, and how far apart, nautilus asks `ssiStatus` while a presented session is still pending. Default 5 attempts, 2 s apart. See [`create`](/docs/api/nautilus/create#ssistatuspolling). |
 | `sessionStore` | `SessionStore` | Where policy-server sessions are cached (sessions of the native SSI module never are). Defaults to a `MemorySessionStore`. Gets only sessions opened without a presentation, unless `persistPresentedSessions`. |
 | `persistPresentedSessions` | `boolean` | Also keep presented sessions in `sessionStore`. Default `false`: their ids give read access to the presentation. |

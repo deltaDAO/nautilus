@@ -4,6 +4,13 @@ description: "Answers to common nautilus questions: remote stores, DDO not found
 
 # FAQ [Answers to our most frequented questions]
 
+## Does nautilus work with OceanProtocolEnterprise ocean-node?
+
+Not from 2.0.0-beta.4. This version supports nodes with the native SSI module, such as
+pontusx-node, used through walt.id wallet-api2. Nodes with a policy server
+(OceanProtocolEnterprise ocean-node) need `2.0.0-beta.3`. See
+[Upgrading to 2.0.0-beta.4](/docs/migration#upgrading-to-200-beta4).
+
 ## Why does publishing need a remote store?
 
 Because v2 does not write the DDO on chain. It signs the document as a verifiable
@@ -31,7 +38,8 @@ return an old error from an earlier transaction. A **success** is filed under th
 [`getIndexingState`](/docs/guides/ocean-node#indexing-state). With
 `waitForIndexer`, nautilus reads it for you and throws an `IndexingError` with the node's
 message. Typical causes: the node cannot fetch the remote store's content through its
-gateway, the node is not an OceanProtocolEnterprise ocean-node 4.2.x, the publisher key is the
+gateway, the node runs an ocean-node this nautilus version does not support (see
+[Upgrading to 2.0.0-beta.4](/docs/migration#upgrading-to-200-beta4)), the publisher key is the
 node's own (decrypt then fails with 401; nautilus warns about it), or two metadata
 transactions for the asset landed in one block (nautilus then throws a
 `MetadataConflictError`).
@@ -53,6 +61,9 @@ v1's `getAccessDetails` and `AccessDetails` are replaced by
 [`getOrderPrice`](/docs/api/pricing/getOrderPrice). See [pricing](/docs/guides/pricing).
 
 ## Why is my gated asset letting everyone through?
+
+This answer is about nodes with a policy server. Policy-server nodes (OceanProtocolEnterprise
+ocean-node) need `2.0.0-beta.3`. See [Upgrading to 2.0.0-beta.4](/docs/migration#upgrading-to-200-beta4).
 
 Check whether the node has a policy server (`POLICY_SERVER_URL`). Without one, ocean-node
 checks address and access lists itself, and does not know an `SSIpolicy` entry: with
@@ -76,8 +87,8 @@ walt.id **wallet-api2**, through
 [`WalletApi2CredentialProvider`](/docs/api/identity/WalletApi2CredentialProvider). A node
 with the native SSI module sends an OpenID4VP 1.0 request with a DCQL query, which walt.id's
 v1 wallet API cannot answer. [`WaltIdCredentialProvider`](/docs/api/identity/WaltIdCredentialProvider)
-refuses such a request with a `CredentialPresentationError` (`reason: 'request-invalid'`), and keeps
-working for nodes with a policy server. To see which kind a node is, call
+refuses such a request with a `CredentialPresentationError` (`reason: 'request-invalid'`). It is
+for nodes with a policy server, which need `2.0.0-beta.3`. To see which kind a node is, call
 [`getSsiCapabilities(nodeUri)`](/docs/api/nautilus/getSsiCapabilities): an object for a node
 that announces the module (`status.ssi`), `null` for one that does not, `undefined` when its
 status cannot be read.

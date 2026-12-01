@@ -63,10 +63,9 @@ needs ocean.js `^10.1.0` as its peer:
 
 ## Nodes with the native SSI module (pontusx-node)
 
-Nodes that replaced the policy server with the native SSI module (ocean-node with walt.id
-verifier-api2, OpenID4VP 1.0 and DCQL) are supported next to policy-server nodes. nautilus tells
-them apart by the `ssi` block in the node's status, so code for policy-server nodes needs no
-change. See [credential-gated assets](/docs/guides/identity#nodes-with-the-native-ssi-module)
+From 2.0.0-beta.4, nautilus supports nodes that replaced the policy server with the native
+SSI module (ocean-node with walt.id verifier-api2, OpenID4VP 1.0 and DCQL). Policy-server nodes (OceanProtocolEnterprise ocean-node) need `2.0.0-beta.3`.
+See [Upgrading to 2.0.0-beta.4](#upgrading-to-200-beta4). See [credential-gated assets](/docs/guides/identity#nodes-with-the-native-ssi-module)
 for the flow.
 
 ### Consuming: swap the credential provider
@@ -934,7 +933,9 @@ const nautilus = await Nautilus.create(signer, { // [!code ++]
 (32456) and OP Sepolia (11155420). On a chain it does not know, pass the addresses
 explicitly in `config`.
 
-v2 needs an OceanProtocolEnterprise ocean-node 4.2.x. For access to the deltaDAO test
+From 2.0.0-beta.4, v2 supports nodes with the native SSI module, such as pontusx-node. Nodes
+with a policy server (OceanProtocolEnterprise ocean-node 4.2.x) need `2.0.0-beta.3`. See
+[Upgrading to 2.0.0-beta.4](#upgrading-to-200-beta4). For access to the deltaDAO test
 environment, or to have your own ocean-node run as a service, contact deltaDAO at
 https://delta-dao.com/contact or contact@delta-dao.com.
 
@@ -1091,6 +1092,7 @@ const { url, transferTxId, reusedOrder } = await nautilus.access({ assetDid }) /
 
 If the node has a policy server and the asset or service has `credentials`, nautilus opens
 the policy-server session before placing any order — so a refusal costs nothing. See §10.
+Policy-server nodes (OceanProtocolEnterprise ocean-node) need `2.0.0-beta.3`.
 
 A non-zero provider fee is paid only within `maxProviderFee` or with `confirmProviderFees`;
 v1 paid whatever the node quoted. See
@@ -1159,7 +1161,15 @@ empty, `metadata.algorithm.container.consumerParameters`). A mismatch throws a
 
 ## 10. Credential-gated assets
 
-New in v2. nautilus opens the policy-server session itself and carries it into the download
+New in v2. From 2.0.0-beta.4, nautilus supports nodes with the native SSI module
+(pontusx-node). Use a `WalletApi2CredentialProvider` and `addSsiPolicyV2()`. See
+[nodes with the native SSI module](#nodes-with-the-native-ssi-module-pontusx-node).
+
+### Nodes with a policy server
+
+Policy-server nodes (OceanProtocolEnterprise ocean-node) need `2.0.0-beta.3`. The rest of this section applies to that version.
+
+nautilus opens the policy-server session itself and carries it into the download
 or compute call. An asset gated by addresses only needs nothing more. For an asset whose
 `SSIpolicy` asks for credentials, configure a credential provider: it answers the
 presentation request from your wallet (fetch the presentation definition, authenticate,
@@ -1198,10 +1208,6 @@ const { url } = await nautilus.access({ assetDid: 'did:ope:…' })
   `startCompute`); its publish-time actions (`newDDO`, `updateDDO`, `validateDDO`,
   `encrypt`, `decrypt`) allow every request.
 :::
-
-For a node with the native SSI module (pontusx-node), use a `WalletApi2CredentialProvider`
-and `addSsiPolicyV2()`: see
-[nodes with the native SSI module](#nodes-with-the-native-ssi-module-pontusx-node).
 
 See [credential-gated assets](/docs/guides/identity) for the full picture.
 
