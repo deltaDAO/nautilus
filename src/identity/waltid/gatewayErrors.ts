@@ -181,7 +181,7 @@ export function defaultHint(code: string): string | undefined {
     case 'key_revoked':
       return 'Admin: the key was revoked; create a new one (Wallet UI → Access keys).'
     case 'key_suspended':
-      return 'Admin: resume the key (Wallet UI → Access keys); keys are suspended when their creator leaves or the organisation switch was off.'
+      return 'Admin: resume the key on Wallet UI → Access keys after the organisation switch was turned off and on again. A key suspended because its creator left or is no longer an admin cannot be resumed: take it over (rotate) or revoke it.'
     case 'key_disabled':
       return 'Admin: the key was disabled (unused for too long, or its wallet was removed); check it on Wallet UI → Access keys.'
     case 'access_keys_not_allowed_for_organization':
