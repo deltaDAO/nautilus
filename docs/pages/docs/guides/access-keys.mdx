@@ -128,12 +128,13 @@ publishes. A stolen key alone can then sign nothing. The proof is the text below
 Pontus-X DDO signing v1
 chainId: <credentialSubject.chainId>
 did: <the asset DID>
-payloadSha256: <hex SHA-256 of the DDO credential's JSON text, as sent>
-issuedAt: <ISO-8601 UTC>
+payloadSha256: <hex SHA-256 of the DDO credential's RFC 8785 (JCS) canonical JSON>
+issuedAt: <ISO-8601 UTC, seconds>
 ```
 
-Each entry of `additionalDdos` gets a proof of its own, in the same order. wallet-api2 accepts
-a proof only within 5 minutes of `issuedAt`.
+Both sides hash the canonical JSON (JCS), so the key order and number forms of the sent JSON
+don't change the hash. Each entry of `additionalDdos` gets a proof of its own, in the same
+order, over that entry's JCS. wallet-api2 accepts a proof only within 5 minutes of `issuedAt`.
 
 `getIssuer()` checks the setup before publish mints anything. It fails when the key may not
 sign DDOs (`ddo_signing_disabled`), when the issuer is a did:web and "present as the

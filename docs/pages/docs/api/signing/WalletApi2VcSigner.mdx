@@ -64,19 +64,21 @@ each signing request the signer sends `addressProof: { message, signature }`, an
 Pontus-X DDO signing v1
 chainId: <credentialSubject.chainId>
 did: <the asset DID, the DDO's id>
-payloadSha256: <hex SHA-256 of the DDO credential's JSON text, as sent>
+payloadSha256: <hex SHA-256 of the DDO credential's RFC 8785 (JCS) canonical JSON>
 issuedAt: <ISO-8601 UTC, seconds>
 ```
 
 Each entry of `additionalDdos` gets one more proof in `additionalProofs`, in the same order.
-Its `payloadSha256` is the SHA-256 of that entry's JSON text, and `chainId` and `did` are the
-asset's. The proofs travel as top-level members after the DDO's own, and wallet-api2 removes
+Its `payloadSha256` is the SHA-256 of that entry's JCS. Its `did` and `chainId` are the
+entry's own (`id`, and `credentialSubject.chainId` or `chainId`), and the asset's when the entry
+has none, as in the market's `{ type, data }` entries. Both sides canonicalise on their own, so
+neither depends on the key order or number forms of the sent JSON. The proofs travel as top-level members after the DDO's own, and wallet-api2 removes
 them before it checks and signs the DDO. It checks the signer, `chainId`, `did`,
 `payloadSha256`, that `issuedAt` is within 5 minutes, and the number and order of the
 additional proofs. Otherwise it answers `ddo_address_proof_invalid`.
 
-`ddoAddressProofMessage({ chainId, did, payloadSha256, issuedAt })` builds the text, for code
-that checks a proof.
+`ddoAddressProofMessage({ chainId, did, payloadSha256, issuedAt })` builds the text, and
+`ddoProofPayloadSha256(value)` computes `payloadSha256`, for code that checks a proof.
 
 ## Options of `withAccessKey`
 

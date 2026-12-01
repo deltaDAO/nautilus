@@ -34,7 +34,8 @@ session token copied from a browser.
   a separate `sign_ddo` token. The signing key id and DID come from `GET auth/account`. They
   need `signer`, the chain signer that publishes. It signs the EIP-191 DDO address proof that
   wallet-api2 requires (`addressProof`, and `additionalProofs` for `additionalDdos`;
-  `ddoAddressProofMessage()` builds its text). `getIssuer()` fails before minting when the
+  `ddoAddressProofMessage()` builds its text, and `ddoProofPayloadSha256()` hashes the RFC 8785
+  canonical JSON it covers). `getIssuer()` fails before minting when the
   signer is missing or is not the token's address (`signer_failed`), or when the issuer is a
   did:web and the key may not act as the organisation (`did_web_holder_disabled`).
   `DdoSigner.prepareDocument` lets a signer shape the DDO before nautilus validates and signs it.
