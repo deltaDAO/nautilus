@@ -294,6 +294,8 @@ describe('WalletApi2CredentialProvider.withAccessKey', () => {
       ['scope_not_enabled', 'out-of-scope'],
       ['wallet_not_in_scope', 'out-of-scope'],
       ['verifier_unsigned_request', 'out-of-scope'],
+      ['verifier_url_not_allowed', 'out-of-scope'],
+      ['response_mode_not_allowed', 'out-of-scope'],
       ['credential_not_in_scope', 'out-of-scope'],
       ['consumer_required', 'out-of-scope'],
       ['consumer_mismatch', 'out-of-scope'],
@@ -328,6 +330,8 @@ describe('WalletApi2CredentialProvider.withAccessKey', () => {
           expect(defaultHint(code)).to.match(
             /^Node operator: the node's verifier must sign/
           )
+        if (code === 'verifier_url_not_allowed')
+          expect(defaultHint(code)).to.match(/public https host name/)
         if (code === 'rate_limited')
           expect(thrown.details.retryAfter).to.equal(3)
       })
