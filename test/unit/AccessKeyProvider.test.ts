@@ -79,6 +79,54 @@ describe('WalletApi2CredentialProvider.withAccessKey', () => {
     )
   })
 
+  it('gives each consumer its own token, so concurrent orders do not mix wallets', async () => {
+    const gateway = mockGateway({
+      scope: {
+        wallets: [
+          { walletId: 'w-key', address: ADDRESS.toLowerCase() },
+          { walletId: 'w-other', address: OTHER_ADDRESS.toLowerCase() }
+        ]
+      }
+    })
+    const credentials = withKey(gateway)
+    await Promise.all([
+      credentials.prepare(preparation(ADDRESS)),
+      credentials.prepare(preparation(OTHER_ADDRESS))
+    ])
+    // B prepared while A's token request was under way, and both still present from
+    // their own wallets
+    await Promise.all([
+      credentials.prepare(preparation(OTHER_ADDRESS)),
+      credentials.present(challenge()),
+      credentials.present(challenge({ consumerAddress: OTHER_ADDRESS }))
+    ])
+    const previews = paths(gateway).filter((p) => p.endsWith('/preview-handle'))
+    expect(previews).to.have.members([
+      'wallet/w-key/credentials/present/preview-handle',
+      'wallet/w-other/credentials/present/preview-handle'
+    ])
+    expect(
+      gateway.tokenRequests.map((body) => body.get('address'))
+    ).to.have.members([ADDRESS, OTHER_ADDRESS])
+    await credentials.tokenSource.revoke()
+    expect(gateway.revoked).to.have.length(2)
+  })
+
+  it('refuses a blank expectedVerifierHost instead of skipping the host checks', () => {
+    for (const blank of ['', '   '])
+      expect(() =>
+        withKey(mockGateway(), { expectedVerifierHost: blank })
+      ).to.throw(/expectedVerifierHost/)
+  })
+
+  it('reads unboundRequests from auth/account', async () => {
+    const gateway = mockGateway({ scope: { unboundRequests: true } })
+    const account = await withKey(gateway).tokenSource.check()
+    expect(account.unboundRequests).to.equal(true)
+    const off = await withKey(mockGateway()).tokenSource.check()
+    expect(off.unboundRequests).to.equal(false)
+  })
+
   it('runs the pre-flight once per token', async () => {
     const gateway = mockGateway()
     const credentials = withKey(gateway)
@@ -154,6 +202,26 @@ describe('WalletApi2CredentialProvider.withAccessKey', () => {
         .catch((e) => e)
       expect(thrown.reason).to.equal('out-of-scope')
       expect(thrown.details.code).to.equal('scope_not_enabled')
+    })
+
+    it('when holderDid is the did:web and the key may not present as the organisation', async () => {
+      const gateway = mockGateway()
+      const thrown = await withKey(gateway, { holderDid: 'did:web:org.test' })
+        .prepare(preparation())
+        .catch((e) => e)
+      expect(thrown).to.be.instanceOf(CredentialPresentationError)
+      expect(thrown.reason).to.equal('out-of-scope')
+      expect(thrown.details.code).to.equal('did_web_holder_disabled')
+      expect(thrown.details.hint).to.match(/present as the organisation/)
+
+      // With the grant, or another holder, it goes on
+      const asOrg = mockGateway({ scope: { presentAsOrg: true } })
+      await withKey(asOrg, { holderDid: 'did:web:org.test' }).prepare(
+        preparation()
+      )
+      await withKey(mockGateway(), { holderDid: 'did:key:z6Mk' }).prepare(
+        preparation()
+      )
     })
 
     it('runs the pre-flight again after a failure, so an admin fix takes effect', async () => {
@@ -299,6 +367,7 @@ describe('WalletApi2CredentialProvider.withAccessKey', () => {
       ['credential_not_in_scope', 'out-of-scope'],
       ['consumer_required', 'out-of-scope'],
       ['consumer_mismatch', 'out-of-scope'],
+      ['consumer_binding_required', 'out-of-scope'],
       ['did_web_holder_disabled', 'out-of-scope'],
       ['holder_key_mismatch', 'out-of-scope'],
       ['presentation_budget_exhausted', 'out-of-scope'],
@@ -329,6 +398,10 @@ describe('WalletApi2CredentialProvider.withAccessKey', () => {
         if (code === 'verifier_unsigned_request')
           expect(defaultHint(code)).to.match(
             /^Node operator: the node's verifier must sign/
+          )
+        if (code === 'consumer_binding_required')
+          expect(defaultHint(code)).to.equal(
+            'Admin: allow unbound requests on the key, or the node operator adds transaction_data.'
           )
         if (code === 'verifier_url_not_allowed')
           expect(defaultHint(code)).to.match(/public https host name/)

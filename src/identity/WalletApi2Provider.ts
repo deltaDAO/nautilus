@@ -204,6 +204,17 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
       }),
       token: tokenSource
     })
+    // Without a pinned wallet or address, every consumer gets its own token (and client),
+    // so concurrent orders for different addresses never take each other's token.
+    if (walletId === undefined && address === undefined)
+      provider.#clientFor = (source) =>
+        new WalletApi2HttpClient({
+          apiUrl: tokenSource.gateway,
+          token: source,
+          allowInsecureTransport: rest.allowInsecureTransport,
+          timeoutMs,
+          fetchImpl
+        })
     return provider as WalletApi2CredentialProvider & {
       readonly tokenSource: AccessKeyTokenSource
     }
@@ -250,11 +261,17 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
    * `PREFLIGHT_TTL_MS`; dropped whenever `prepare()` fails from it, so an admin's fix takes
    * effect at the next call.
    */
-  #preflight?: {
-    token: string
-    at: number
-    account: Promise<AccessKeyAccount>
-  }
+  #preflight = new WeakMap<
+    WalletApi2TokenSource,
+    { token: string; at: number; account: Promise<AccessKeyAccount> }
+  >()
+  /** Makes the wallet client of a per-consumer token source (`withAccessKey`). */
+  #clientFor?: (source: AccessKeyTokenSource) => WalletApi2
+  /** The per-consumer token sources and their clients, by lower-cased address. */
+  #consumers = new Map<
+    string,
+    { source: AccessKeyTokenSource; wallet: WalletApi2 }
+  >()
 
   constructor(options: WalletApi2CredentialProviderOptions) {
     if (!options.wallet && !(options.walletApi && options.token))
@@ -262,6 +279,14 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
         'WalletApi2CredentialProvider needs a walletApi URL and its session token, or a wallet implementation.'
       )
 
+    const expectedHost = options.expectedVerifierHost
+    if (
+      expectedHost !== undefined &&
+      (typeof expectedHost !== 'string' || !normalizeVerifierHost(expectedHost))
+    )
+      throw new Error(
+        "WalletApi2CredentialProvider: expectedVerifierHost must be a host name (leave it out to use the node's)."
+      )
     this.#options = options
     if (isTokenSource(options.token)) this.#source = options.token
     if (options.token instanceof AccessKeyTokenSource)
@@ -273,6 +298,34 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
         token: options.token as NonNullable<typeof options.token>,
         allowInsecureTransport: options.allowInsecureTransport
       })
+  }
+
+  /**
+   * The token source and wallet client for `consumer`: with `withAccessKey` and no pinned
+   * wallet or address, a token of the consumer's own (`AccessKeyTokenSource.forAddress`);
+   * otherwise the provider's.
+   */
+  private access(consumer: string): {
+    source?: WalletApi2TokenSource
+    wallet: WalletApi2
+  } {
+    const clientFor = this.#clientFor
+    const tokenSource = this.tokenSource
+    if (!clientFor || !tokenSource)
+      return { source: this.#source, wallet: this.#wallet }
+    const id = consumer.toLowerCase()
+    let entry = this.#consumers.get(id)
+    const source = tokenSource.forAddress(consumer)
+    if (!entry || entry.source !== source) {
+      entry = { source, wallet: clientFor(source) }
+      this.#consumers.set(id, entry)
+      // The token source keeps at most a few per-address sources; so does this map.
+      if (this.#consumers.size > 64) {
+        const oldest = this.#consumers.keys().next().value as string
+        this.#consumers.delete(oldest)
+      }
+    }
+    return entry
   }
 
   /**
@@ -288,16 +341,16 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
    * present to any verifier.
    */
   async prepare(context: CredentialPreparation): Promise<void> {
-    const source = this.#source
+    const { source, wallet } = this.access(context.consumerAddress)
     if (!isAccessKeySource(source)) {
-      await this.resolveWallet(context.consumerAddress)
+      await this.resolveWallet(context.consumerAddress, wallet)
       return
     }
-    await this.accessKeyWallet(context.consumerAddress)
+    await this.accessKeyWallet(context.consumerAddress, source)
     try {
       await this.checkAccount(source)
     } catch (error) {
-      this.#preflight = undefined
+      this.#preflight.delete(source)
       throw error
     }
   }
@@ -305,18 +358,18 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
   /** The pre-flight's verdict for `context`; throws when the key cannot present. */
   private async checkAccount(source: AccountTokenSource): Promise<void> {
     const token = await source.getToken()
-    const cached = this.#preflight
+    let cached = this.#preflight.get(source)
     if (
       !cached ||
       cached.token !== token ||
       Date.now() - cached.at > PREFLIGHT_TTL_MS
-    )
-      this.#preflight = { token, at: Date.now(), account: source.check() }
+    ) {
+      cached = { token, at: Date.now(), account: source.check() }
+      this.#preflight.set(source, cached)
+    }
     let account: AccessKeyAccount
     try {
-      account = await (
-        this.#preflight as { account: Promise<AccessKeyAccount> }
-      ).account
+      account = await cached.account
     } catch (error) {
       throw walletError(
         'The access key pre-flight (auth/account) failed',
@@ -339,6 +392,19 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
         `${key} has no credentials in its scope. ${ACCESS_LIST_HINT}`,
         { code: 'no_presentable_credentials', hint: ACCESS_LIST_HINT },
         'no-matching-credential'
+      )
+
+    // wallet-api2 refuses a did:web holder without "present as the organisation"; say so
+    // before a session is opened at the node.
+    const holder = this.#options.holderDid
+    if (holder?.startsWith('did:web:') && !account.presentAsOrg)
+      throw new CredentialPresentationError(
+        `${key} may not present as the organisation (${sanitize(holder, 200, null)}): "present as the organisation" is off. Admin: turn it on for the key (${KEY_SCOPE_PAGE}); developer: or leave holderDid out.`,
+        {
+          code: 'did_web_holder_disabled',
+          hint: defaultHint('did_web_holder_disabled')
+        },
+        'out-of-scope'
       )
   }
 
@@ -378,7 +444,15 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
 
     const expected =
       challenge.verifierHost ?? this.#options.expectedVerifierHost
-    const verifierHost = expected && normalizeVerifierHost(expected)
+    const verifierHost =
+      expected === undefined ? undefined : normalizeVerifierHost(expected)
+    // A verifier host that was given but is blank would turn both host checks off.
+    if (expected !== undefined && !verifierHost)
+      throw new CredentialPresentationError(
+        "The verifier host to check the request against is blank. Pass expectedVerifierHost as a host name, or leave it out to use the node's.",
+        undefined,
+        'request-invalid'
+      )
     const requestHost = requestUriHost(requestUri)
     if (verifierHost && requestHost !== verifierHost)
       throw new CredentialPresentationError(
@@ -387,12 +461,17 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
         'request-invalid'
       )
 
-    const walletId = await this.walletFor(challenge.consumerAddress)
+    const { source, wallet } = this.access(challenge.consumerAddress)
+    const walletId = await this.walletFor(
+      challenge.consumerAddress,
+      source,
+      wallet
+    )
     const remove = sessionIdRemover(challenge.sessionId)
 
     let opened: Awaited<ReturnType<WalletApi2['previewPresentation']>>
     try {
-      opened = await this.#wallet.previewPresentation(walletId, {
+      opened = await wallet.previewPresentation(walletId, {
         requestUrl: requestUri,
         ...(this.#options.holderDid ? { did: this.#options.holderDid } : {})
       })
@@ -401,7 +480,7 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
         'The wallet could not read the presentation request',
         error,
         remove,
-        isAccessKeySource(this.#source)
+        isAccessKeySource(source)
       )
     }
 
@@ -411,7 +490,7 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
       error: unknown
     ): Promise<never> => {
       try {
-        await this.#wallet.rejectPresentation(walletId, { handle, errorCode })
+        await wallet.rejectPresentation(walletId, { handle, errorCode })
       } catch (rejectError) {
         if (debugEnabled('sensitive', 'wallet'))
           debugRaw('wallet', 'reject-handle failed', rejectError)
@@ -426,7 +505,7 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
       return decline(
         'access_denied',
         new CredentialPresentationError(
-          `The wallet holds no credential combination that satisfies the presentation request${preview.error.message ? ` (${remove(sanitize(remove(preview.error.message), MAX_PRESENTATION_ERROR_LENGTH, null))})` : ''}.${isAccessKeySource(this.#source) ? ` ${ACCESS_LIST_HINT}` : ''}`,
+          `The wallet holds no credential combination that satisfies the presentation request${preview.error.message ? ` (${remove(sanitize(remove(preview.error.message), MAX_PRESENTATION_ERROR_LENGTH, null))})` : ''}.${isAccessKeySource(source) ? ` ${ACCESS_LIST_HINT}` : ''}`,
           { errorCode: 'access_denied' },
           'no-matching-credential'
         )
@@ -481,7 +560,7 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
         return decline(
           'access_denied',
           new CredentialPresentationError(
-            `The wallet holds no credentials for ${chosen.missing.map((ids) => ids.join(' + ')).join(', or ')}, which the presentation requires.${isAccessKeySource(this.#source) ? ` ${ACCESS_LIST_HINT}` : ''}`,
+            `The wallet holds no credentials for ${chosen.missing.map((ids) => ids.join(' + ')).join(', or ')}, which the presentation requires.${isAccessKeySource(source) ? ` ${ACCESS_LIST_HINT}` : ''}`,
             { missing: chosen.missing },
             'no-matching-credential'
           )
@@ -532,7 +611,7 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
     const keyId = preview.holder?.keyId ?? preview.keyId
     let result: Awaited<ReturnType<WalletApi2['submitPresentation']>>
     try {
-      result = await this.#wallet.submitPresentation(walletId, {
+      result = await wallet.submitPresentation(walletId, {
         handle,
         selectedCredentialOptions,
         ...(keyId ? { keyId } : {}),
@@ -543,7 +622,7 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
         'The wallet could not present the credentials',
         error,
         remove,
-        isAccessKeySource(this.#source)
+        isAccessKeySource(source)
       )
     }
 
@@ -559,20 +638,27 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
   private readonly wallets = new Map<string, string>()
 
   /** The wallet to present from: the access token's, the pinned one, or the organisation's for `address`. */
-  private async walletFor(address: string): Promise<string> {
-    if (isAccessKeySource(this.#source)) return this.accessKeyWallet(address)
+  private async walletFor(
+    address: string,
+    source: WalletApi2TokenSource | undefined,
+    wallet: WalletApi2
+  ): Promise<string> {
+    if (isAccessKeySource(source)) return this.accessKeyWallet(address, source)
     return (
       this.#options.walletId ||
       this.wallets.get(address.toLowerCase()) ||
-      (await this.resolveWallet(address))
+      (await this.resolveWallet(address, wallet))
     )
   }
 
   /** Resolve the pinned or address-matched wallet against the current account. */
-  private async resolveWallet(address: string): Promise<string> {
+  private async resolveWallet(
+    address: string,
+    wallet: WalletApi2 = this.#wallet
+  ): Promise<string> {
     let wallets: Awaited<ReturnType<WalletApi2['listWallets']>>
     try {
-      wallets = await this.#wallet.listWallets()
+      wallets = await wallet.listWallets()
     } catch (error) {
       if (
         error instanceof WaltIdWalletError &&
@@ -620,8 +706,10 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
    * the consumer's address, unless `walletId` or `address` was pinned); the token must act
    * from `consumer`, and from a pinned `walletId`.
    */
-  private async accessKeyWallet(consumer: string): Promise<string> {
-    const source = this.#source as AccountTokenSource
+  private async accessKeyWallet(
+    consumer: string,
+    source: AccountTokenSource
+  ): Promise<string> {
     const keySource =
       source instanceof AccessKeyTokenSource ? source : undefined
     keySource?.preferAddress(consumer)
