@@ -353,7 +353,6 @@ export function mockGateway(options: GatewayOptions = {}) {
         key: {
           id: key.id,
           name: 'CI key',
-          purpose: 'ci',
           expires_at: '2027-03-01T00:00:00Z'
         }
       },
@@ -458,7 +457,6 @@ export function mockGateway(options: GatewayOptions = {}) {
           kind: 'access-key',
           keyId: KEY_ID,
           keyName: 'CI key',
-          purpose: 'ci',
           organization: options.organization ?? ORG,
           walletId: live.wallet.walletId,
           address: live.wallet.address,

@@ -152,8 +152,6 @@ export interface AccessKeyAccount {
   /** The key's id, `ak_…` (not secret). */
   keyId: string
   keyName: string
-  /** `ci`, `agent`, `mcp_server` or `script`. */
-  purpose: string
   /** The organisation id. */
   organization: string
   walletId: string
@@ -714,7 +712,6 @@ function readAccount(data: unknown): AccessKeyAccount | undefined {
     kind: 'access-key',
     keyId,
     keyName: str(data.keyName, 200) ?? '',
-    purpose: str(data.purpose, 20) ?? '',
     organization: str(data.organization, 200) ?? '',
     walletId,
     address,

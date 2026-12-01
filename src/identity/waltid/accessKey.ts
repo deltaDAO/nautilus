@@ -73,9 +73,6 @@ const BASE62 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
 /** What `X-Access-Key-Actor` may hold: printable ASCII, 1 to 128 characters. */
 const ACTOR = /^[\x20-\x7e]{1,128}$/
 
-/** The purposes an admin picks for a key. */
-export type AccessKeyPurpose = 'ci' | 'agent' | 'mcp_server' | 'script'
-
 /** Codes after which the key is not sent again by this object. */
 const KEY_REFUSED = /^(?:invalid_client|key_[a-z_]+)$/
 

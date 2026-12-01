@@ -9,7 +9,6 @@ export {
   ACCESS_KEY_ENV,
   ACCESS_KEY_FILE_ENV,
   ACCESS_KEY_SCOPES,
-  type AccessKeyPurpose,
   type AccessKeyScope,
   AccessKeyTokenSource,
   type AccessKeyTokenSourceOptions,
