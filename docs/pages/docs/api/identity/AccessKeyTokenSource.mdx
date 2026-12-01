@@ -1,0 +1,92 @@
+---
+description: AccessKeyTokenSource exchanges an org-issued wallet-api2 access key for short-lived, DPoP-bound access tokens at the wallet UI's API gateway. Options, methods, token handling and errors.
+---
+
+# AccessKeyTokenSource
+
+A `WalletApi2TokenSource` for an access key (`pxk_…`) an organisation admin issued in the wallet
+UI. It exchanges the key at the wallet UI's API gateway (`POST auth/access-key/token`) for
+access tokens (`pxt_…`), and authorizes each wallet call with `Authorization: DPoP pxt_…` and
+a fresh DPoP proof.
+
+You rarely make one yourself:
+[`WalletApi2CredentialProvider.withAccessKey`](/docs/api/identity/WalletApi2CredentialProvider#withaccesskey)
+and [`WalletApi2VcSigner.withAccessKey`](/docs/api/signing/WalletApi2VcSigner) do, and expose it
+as `tokenSource`. Setup and CI guidance:
+[Use an access key in scripts, CI and MCP](/docs/guides/access-keys).
+
+## Usage
+
+```ts twoslash
+import { AccessKeyTokenSource } from '@deltadao/nautilus'
+// ---cut---
+const tokens = new AccessKeyTokenSource({
+  gateway: 'https://wallet.example.org/api/gateway',
+  accessKey: process.env.PONTUSX_ACCESS_KEY as string
+})
+
+const account = await tokens.check() // GET auth/account: what the key may do
+console.log(account.walletId, account.verifiers, account.credentialIds)
+await tokens.revoke() // ends the token, the key keeps working
+
+// Or from PONTUSX_ACCESS_KEY / PONTUSX_ACCESS_KEY_FILE and PONTUSX_WALLET_URL
+const fromEnv = AccessKeyTokenSource.fromEnv()
+```
+
+## Options
+
+| Option | Type | Purpose |
+| --- | --- | --- |
+| `gateway` | `string` | The API gateway, `<wallet URL>/api/gateway` (`AccessKeyTokenSource.gatewayUrl(walletUrl)`). `https://` only; written as a URL parser reads it. Required. |
+| `accessKey` | `string` | The key, `pxk_…`. Checked offline (form and CRC-32). Give this or `accessKeyFile`. |
+| `accessKeyFile` | `string` | A file holding the key (a mounted secret), read at once and trimmed. Read again when the key is refused, so a rotated key is picked up. |
+| `scopes` | `('present' \| 'sign_ddo')[]` | Default `['present']`. |
+| `walletId`, `address` | `string` | The wallet to act from, for a key with several wallets. The provider defaults `address` to the consumer. |
+| `organization` | `string` | The organisation the key must belong to; checked on every token and in `check()`. |
+| `resource` | `string` | The RFC 8707 `resource`: wallet-api2's `ACCESS_KEYS_PUBLIC_URL`. Default: `gateway`. |
+| `actor` | `string \| () => string \| undefined \| Promise<…>` | An opaque end-user id sent as `X-Access-Key-Actor` on wallet calls, for the audit log. Printable ASCII, at most 128 characters. Attribution only; never an inbound token. |
+| `dpopSigner` | `DpopSigner` | `{ jwk, sign(input) }` for a DPoP key held elsewhere (HSM, KMS, a key pinned to the access key). Default: a new non-extractable P-256 key in memory. |
+| `allowInsecureTransport` | `boolean` | Accept `http://` on `localhost`, `127.0.0.1` or `::1` (a local stack). Never other hosts. |
+| `timeoutMs` | `number` | Per request, 1 to 2147483647 ms. Default 30 s. |
+| `fetchImpl` | `typeof fetch` | For tests. |
+
+## Methods and properties
+
+| Member | What it does |
+| --- | --- |
+| `getToken(signal?)` | A current token: the cached one, or a new one. Concurrent callers share one request. |
+| `authorize({ method, url, signal })` | The `Authorization`, `DPoP` (and `X-Access-Key-Actor`) headers for one request to the gateway. Refuses any other URL (`wrong_endpoint`). |
+| `invalidate(token?)` | Forgets the token, if it is still the current one. |
+| `check(signal?)` | `GET auth/account`: the key id and name, organisation, wallet and address, scopes, expiry, verifiers, credential ids, `presentAsOrg`, `ddoSigning` and the DDO signing identity (`signing: { keyId, did }`). |
+| `revoke(signal?)` | Ends the current token at the gateway (with its proof). Waits for a token request under way. |
+| `revokeKey(signal?)` | Revokes the key itself and all its tokens. Cannot be undone. |
+| `keyId` | `ak_…`, not secret. |
+| `walletId`, `address`, `organization` | Of the current token, once one was issued. |
+| `gateway`, `endpoint`, `scopes`, `resource` | As configured. |
+| `toJSON()`, `toString()`, `util.inspect` | Show the key id and the display form `pxk_<id>…<last 4>`, never the key or a token. |
+
+`parseAccessKey(value)` checks a key offline and answers `{ keyId, display }`.
+
+## Token handling
+
+- The key is sent only in the form body of `POST auth/access-key/token` (with `grant_type`,
+  `resource`, `scope` and `wallet_id` or `address`) and of `revokeKey()`, with
+  `redirect: 'error'`. Never in a header, a URL, a log or to a wallet route.
+- nautilus checks each token answer for the `pxt_` form, the type `DPoP`, a lifetime of 1 s to
+  24 h, the scopes asked for, the key id, and the expected organisation, address and wallet.
+- A token is used until 30 seconds before it expires (half its lifetime when that is under a
+  minute), then renewed once for all callers. A renewal that fails for a passing reason
+  (`rate_limited`, a network error) keeps the old token while it has more than 5 seconds left.
+  A renewed token's predecessor is revoked in the background.
+- A wallet call answered `token_invalid` or `token_expired` gets one new token and is sent once
+  more; `dpop_invalid` is sent once more with a fresh proof.
+- nautilus never retries `invalid_client` or `key_*`. The source answers the same error again
+  without sending the key. With `accessKeyFile` it first reads the file once more.
+- One source holds one token and one DPoP key, so it is safe in a long-running server. Each
+  process or replica makes its own; together they stay under the key's `maxLiveTokens`.
+
+## Errors
+
+`WaltIdWalletError` with `code`, `hint` (who fixes it), `status` and `retryAfter` when known.
+The codes and their causes are in the guide's
+[error table](/docs/guides/access-keys#errors).

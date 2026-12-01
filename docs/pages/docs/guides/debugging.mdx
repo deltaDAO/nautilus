@@ -149,6 +149,12 @@ which step failed. With [`WalletApi2CredentialProvider`](/docs/api/identity/Wall
 | `none-selected` | `onSelectCredentials` chose nothing, or something that was not offered. |
 | `wallet-failed` | wallet-api2 failed. |
 | `verifier-rejected` | The verifier refused the presentation. nautilus then reads `ssiStatus` and, when it names failed checks, throws a `PolicyDeniedError` with this error as `cause`. |
+| `access-key` | With an [access key](/docs/guides/access-keys): the key could not get a token, or its token was refused. `details.code` says why (`invalid_client`, `key_revoked`, `ip_not_allowed`, …) and `details.hint` who fixes it. |
+| `out-of-scope` | With an access key: the key's scope does not allow this (`verifier_not_allowed`, `credential_not_in_scope`, `consumer_mismatch`, …); an organisation admin changes the key. |
+
+Every access-key code, with its cause and who fixes it, is in the guide's
+[error table](/docs/guides/access-keys#errors). Access keys (`pxk_…`), access tokens
+(`pxt_…`) and DPoP proofs are not printed at any `NAUTILUS_DEBUG` level.
 
 ### Too many pending sessions
 

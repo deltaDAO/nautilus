@@ -75,12 +75,15 @@ Credential gating is enforced on **consumption**, not on publication.
 walt.id **wallet-api2**, through
 [`WalletApi2CredentialProvider`](/docs/api/identity/WalletApi2CredentialProvider). A node
 with the native SSI module sends an OpenID4VP 1.0 request with a DCQL query, which walt.id's
-v1 wallet API cannot answer: [`WaltIdCredentialProvider`](/docs/api/identity/WaltIdCredentialProvider)
-refuses it with a `CredentialPresentationError` (`reason: 'request-invalid'`), and keeps
+v1 wallet API cannot answer. [`WaltIdCredentialProvider`](/docs/api/identity/WaltIdCredentialProvider)
+refuses such a request with a `CredentialPresentationError` (`reason: 'request-invalid'`), and keeps
 working for nodes with a policy server. To see which kind a node is, call
 [`getSsiCapabilities(nodeUri)`](/docs/api/nautilus/getSsiCapabilities): an object for a node
 that announces the module (`status.ssi`), `null` for one that does not, `undefined` when its
 status cannot be read.
+
+A browser app passes the account's session token. A script, CI job or MCP server uses an
+[access key](/docs/guides/access-keys) that an admin of the organisation issued.
 
 ## Why is my consumer getting HTTP 429 from `ssiInitiate`?
 

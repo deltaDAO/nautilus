@@ -163,6 +163,9 @@ const nautilus = await Nautilus.create(signer, {
 })
 ```
 
+A script, CI job or MCP server passes `WalletApi2CredentialProvider.fromEnv()` instead, with an
+[access key](/docs/guides/access-keys).
+
 ```ts twoslash
 import { JsonRpcProvider, Wallet } from 'ethers'
 import { Nautilus, WaltIdCredentialProvider } from '@deltadao/nautilus'

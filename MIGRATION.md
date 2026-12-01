@@ -60,6 +60,37 @@ credentials: new WalletApi2CredentialProvider({
 })
 ```
 
+### Replace a copied Hanko token with an access key
+
+A script, CI job or MCP server that presents with a Hanko session token copied from a browser
+(valid at most 12 hours) uses an access key instead. An admin of the organisation creates it on
+the wallet UI's Access keys page and opts in to the rights it needs (wallet, present, verifiers,
+credentials):
+
+```ts
+// Before: a copied browser session
+credentials: new WalletApi2CredentialProvider({
+  walletApi: 'https://wallet-api.example.org',
+  token: process.env.HANKO_TOKEN
+})
+
+// After: PONTUSX_ACCESS_KEY and PONTUSX_WALLET_URL (short-lived DPoP-bound tokens, renewed by nautilus)
+credentials: WalletApi2CredentialProvider.fromEnv()
+```
+
+The gateway is the wallet UI's URL plus `/api/gateway`, not the wallet-api2 URL. Remove the
+copied token from the pipeline's secrets. Setup, CI and MCP guidance:
+"Use an access key in scripts, CI and MCP" in the docs.
+
+`CredentialPresentationReason` gains `access-key` and `out-of-scope`. An exhaustive `switch`
+over it needs two more cases. The address sign-in (`withAddressSignIn`, `AddressSignIn`, the
+reasons `sign-in` and `not-permitted`) was never released and is gone; access keys replace it.
+
+The legacy walt.id v1 client now signs only a login nonce (`assertLegacyNonce`) and refuses
+anything else with `message_unexpected`. The remote MCP gateway (`pontusx-nautilus-mcp`) still
+logs in to legacy walt.id, so it must stay on `@deltadao/nautilus` `2.0.0-beta.3` until it moves
+to wallet-api2 with an access key.
+
 To publish for such a node, gate with `addSsiPolicyV2()` in place of `addRequestCredentials()`,
 `setVcPolicies()` and `setVpPolicies()`:
 

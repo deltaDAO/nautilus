@@ -247,6 +247,28 @@ const nautilus = await Nautilus.create(signer, {
 const { url } = await nautilus.access({ assetDid: 'did:ope:12345' })
 ```
 
+A script, CI job or MCP server without a browser session uses an access key an admin of the
+organisation issued in the wallet UI (`PONTUSX_ACCESS_KEY` and `PONTUSX_WALLET_URL`):
+
+```ts twoslash
+import { JsonRpcProvider, Wallet } from 'ethers'
+import { Nautilus, WalletApi2CredentialProvider } from '@deltadao/nautilus'
+
+const provider = new JsonRpcProvider('https://rpc.dev.pontus-x.eu')
+const config = { oceanNodeUri: 'https://node.example.org' }
+
+const signer = new Wallet(process.env.PRIVATE_KEY as string, provider)
+const credentials = WalletApi2CredentialProvider.fromEnv()
+
+try {
+  const nautilus = await Nautilus.create(signer, { config, credentials })
+  const { url } = await nautilus.access({ assetDid: 'did:ope:12345' })
+} finally {
+  await credentials.tokenSource.revoke()
+}
+```
+
+See [use an access key in scripts, CI and MCP](https://nautilus.delta-dao.com/docs/guides/access-keys).
 See [credential-gated assets](https://nautilus.delta-dao.com/docs/guides/identity) for both stacks,
 publishing `SSIpolicyV2` assets and Compute-to-Data on them.
 

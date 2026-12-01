@@ -482,6 +482,10 @@ export const sidebar = {
       items: [
         { text: 'Credential-gated assets', link: '/docs/guides/identity' },
         {
+          text: 'Access keys: scripts, CI and MCP',
+          link: '/docs/guides/access-keys'
+        },
+        {
           text: 'Providers',
           items: [
             {
@@ -491,6 +495,10 @@ export const sidebar = {
             {
               text: 'WalletApi2CredentialProvider',
               link: '/docs/api/identity/WalletApi2CredentialProvider'
+            },
+            {
+              text: 'AccessKeyTokenSource',
+              link: '/docs/api/identity/AccessKeyTokenSource'
             },
             {
               text: 'WaltIdCredentialProvider',
@@ -541,6 +549,10 @@ export const sidebar = {
             {
               text: 'WaltIdVcSigner',
               link: '/docs/api/signing/WaltIdVcSigner'
+            },
+            {
+              text: 'WalletApi2VcSigner',
+              link: '/docs/api/signing/WalletApi2VcSigner'
             },
             {
               text: 'decodeCredential',

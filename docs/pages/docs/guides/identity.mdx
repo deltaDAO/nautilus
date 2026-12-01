@@ -92,6 +92,10 @@ const nautilus = await Nautilus.create(signer, {
 const { url } = await nautilus.access({ assetDid: 'did:ope:1234abcd...' })
 ```
 
+Scripts, CI jobs and MCP servers have no Hanko session. They use an access key that an admin
+of the organisation issued, with
+[`WalletApi2CredentialProvider.fromEnv`](/docs/guides/access-keys).
+
 Publishing an asset for these nodes:
 
 ```ts twoslash
