@@ -1,6 +1,6 @@
 /**
  * The refusals of wallet-api2's access-key routes and the wallet UI's API gateway, and what
- * nautilus makes of them (`docs/access-keys/api-contract.md`). Kept out of the package's
+ * nautilus makes of them (guide: `docs/pages/docs/guides/access-keys.mdx`). Kept out of the package's
  * exports (internal).
  */
 import { maskAccessSecrets } from '../../log/credentials.js'
@@ -78,7 +78,7 @@ export const NOT_FOUND_HINT =
 /**
  * Codes that mean the access key could not get a token, or its token was refused: reason
  * `access-key`. The last ones are nautilus's own, raised before anything is sent or when
- * the gateway's answer is not what the contract says.
+ * the gateway's answer does not have the shape wallet-api2 documents.
  */
 export const ACCESS_KEY_CODES: ReadonlySet<string> = new Set([
   // token endpoint

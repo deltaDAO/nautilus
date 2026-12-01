@@ -88,7 +88,7 @@ describe('access key format', () => {
     }
   })
 
-  it('accepts any key of the contract regex with a matching checksum', () => {
+  it('accepts any key of the documented regex with a matching checksum', () => {
     for (let i = 0; i < 20; i++) {
       const key = makeAccessKey('a2b3c4d5e6f7g2h3')
       expect(parseAccessKey(key).keyId).to.equal('ak_a2b3c4d5e6f7g2h3')

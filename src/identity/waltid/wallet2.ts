@@ -145,7 +145,7 @@ export interface WalletApi2 {
 
 /**
  * What `GET /auth/account` answers for an access token: the key, the wallet the token acts
- * from, and what the key's scope allows (`docs/access-keys/api-contract.md`).
+ * from, and what the key's scope allows (wallet-api2, deltaDAO/pontusx-identity).
  */
 export interface AccessKeyAccount {
   /** `access-key`. */
@@ -181,8 +181,8 @@ export interface AccessKeyAccount {
 }
 
 /**
- * The EIP-191 proof that the token's address approved a DDO for signing (contract "DDO
- * address proof"): `message` is the text `WalletApi2VcSigner` builds, `signature` its
+ * The EIP-191 proof that the token's address approved a DDO for signing:
+ * `message` is the text `WalletApi2VcSigner` builds, `signature` its
  * `personal_sign` by the token's address.
  */
 export interface DdoAddressProof {
@@ -475,7 +475,7 @@ export class WalletApi2HttpClient implements WalletApi2 {
    * (`POST /wallet/{walletId}/keys/{keyId}/sign`); answers the compact JWS. With an access
    * token this needs the scope `sign_ddo` and the DDO address proof: `proofs.addressProof`
    * for the DDO and one `proofs.additionalProofs` entry per `additionalDdos` entry, in order
-   * (contract "DDO address proof"). They are sent as top-level members after the DDO's own,
+   * (see `WalletApi2VcSigner`). They are sent as top-level members after the DDO's own,
    * which wallet-api2 removes before it checks and signs the DDO.
    */
   async signDdo(

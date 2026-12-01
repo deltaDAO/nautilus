@@ -52,8 +52,8 @@ describe('canonicalJson (RFC 8785)', () => {
 })
 
 describe('DDO address proof test vector', () => {
-  // The shared vector of PR B (pontus-x-stack docs/access-keys/ddo-proof-vector.json), copied
-  // as it is. wallet-api2 checks the same file.
+  // wallet-api2 (deltaDAO/pontusx-identity) checks the same vector, in its
+  // src/test/resources/ddo-proof-vector.json.
   const vector = JSON.parse(
     readFileSync(
       new URL('../fixtures/ddoProofVector.json', import.meta.url),

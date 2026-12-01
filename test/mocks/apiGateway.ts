@@ -1,10 +1,10 @@
 /**
  * A mock of the wallet UI's API gateway in front of wallet-api2, implementing the access-key
- * contract (`docs/access-keys/api-contract.md`): the token endpoint (form or JSON body,
+ * API of wallet-api2 (deltaDAO/pontusx-identity): the token endpoint (form or JSON body,
  * the key's form and checksum, its state, `resource`, scope, wallet selection and the DPoP
  * proof), revocation of a token or of the key, and the routes an access token may call,
  * checking every DPoP proof with jose as wallet-api2's `DpopVerifier` does. Refusals use
- * the contract's shapes and statuses. Written without the code under test (its own CRC-32
+ * wallet-api2's shapes and statuses. Written without the code under test (its own CRC-32
  * and base62), so a format mistake in nautilus shows up as `invalid_client`.
  */
 import { createHash, randomBytes } from 'node:crypto'
@@ -119,7 +119,7 @@ export function oauthRefusal(
   )
 }
 
-/** A wallet route's refusal `{ error, message, hint }`, with the contract's status. */
+/** A wallet route's refusal `{ error, message, hint }`, with wallet-api2's status. */
 export function refusal(
   code: string,
   status = codeStatus(code),
@@ -182,7 +182,7 @@ export const jcsSha256 = (value: unknown) =>
   createHash('sha256').update(canonicalize(value), 'utf8').digest('hex')
 
 /**
- * Why a sign request's address proofs fail the contract's checks ("DDO address proof"),
+ * Why a sign request's address proofs fail wallet-api2's checks,
  * written without the code under test; `undefined` when they pass. `address` is the
  * token's address.
  */
@@ -374,7 +374,7 @@ export function mockGateway(options: GatewayOptions = {}) {
     return undefined
   }
 
-  /** The contract's key check: shape and checksum, then lookup. */
+  /** wallet-api2's key check: shape and checksum, then lookup. */
   function knownKey(secret: string | null) {
     if (!secret) return undefined
     const match = /^(pxk_[a-z2-7]{16}_[0-9A-Za-z]{43})([0-9A-Za-z]{6})$/.exec(

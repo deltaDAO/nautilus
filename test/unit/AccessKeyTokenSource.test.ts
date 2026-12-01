@@ -174,7 +174,7 @@ describe('AccessKeyTokenSource: the token request', () => {
     expect(error.code).to.equal('wallet_mismatch')
   })
 
-  it('refuses token answers that are not what the contract says', async () => {
+  it('refuses token answers that do not have the documented shape', async () => {
     const good = {
       access_token: `pxt_${'a'.repeat(43)}`,
       token_type: 'DPoP',

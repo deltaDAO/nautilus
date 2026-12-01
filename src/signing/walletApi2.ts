@@ -12,7 +12,7 @@
  *
  * With an access token, wallet-api2 signs only a DDO that the token's own address approved:
  * each request carries an EIP-191 address proof by the publisher, the chain signer whose
- * address is the token's (contract "DDO address proof"). The proof message is
+ * address is the token's. The proof message is
  *
  *   Pontus-X DDO signing v1
  *   chainId: <credentialSubject.chainId>
@@ -243,7 +243,7 @@ function additionalDdoIdentity(
 }
 
 /**
- * The text of a DDO address proof (contract "DDO address proof"): five lines joined by
+ * The text of a DDO address proof: five lines joined by
  * `\n`, without a trailing newline.
  */
 export function ddoAddressProofMessage(fields: {

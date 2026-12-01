@@ -6,7 +6,7 @@
 
 /**
  * A wallet-api2 access key (`pxk_…`) or access token (`pxt_…`), including one embedded in an
- * identifier. Their formats are fixed (`docs/access-keys/api-contract.md`), so the pattern
+ * identifier. Their formats are fixed by wallet-api2, so the pattern
  * catches every key and token nautilus handles, whatever object or text it ends up in.
  */
 export const ACCESS_SECRET = /px[kt]_[A-Za-z0-9_-]{8,}/g

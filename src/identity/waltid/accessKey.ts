@@ -1,7 +1,7 @@
 /**
  * Org-issued access keys for walt.id wallet-api2, for scripts, CI jobs and local MCP servers
- * that have no browser session (contract: `docs/access-keys/api-contract.md` in the
- * pontus-x-stack workspace).
+ * that have no browser session (guide: `docs/pages/docs/guides/access-keys.mdx`; API:
+ * wallet-api2, deltaDAO/pontusx-identity).
  *
  *   1. An organisation admin creates a key (`pxk_…`) on the wallet UI's Access keys page and
  *      picks its scope: wallets, actions (present, sign DDOs), credentials.
@@ -71,7 +71,7 @@ const MAX_EXPIRES_IN_SECONDS = 86_400
 const MAX_ANSWER_BYTES = 64 * 1024
 const MAX_MESSAGE_LENGTH = 500
 
-/** `pxk_` + 16 base32 + `_` + 43 base62 secret + 6 base62 CRC32 (contract "Formats"). */
+/** `pxk_` + 16 base32 + `_` + 43 base62 secret + 6 base62 CRC32. */
 const ACCESS_KEY = /^pxk_([a-z2-7]{16})_([0-9A-Za-z]{43})([0-9A-Za-z]{6})$/
 /** `pxt_` + 43 base62 characters. */
 const ACCESS_TOKEN = /^pxt_[0-9A-Za-z]{43}$/
@@ -80,7 +80,7 @@ const WALLET_ID = /^[A-Za-z0-9._~:@+-]{1,200}$/
 const BASE62 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
 
 /**
- * The actor header rule (contract "Actor header rule"), shared with the gateway and
+ * The actor header rule, shared with the gateway and
  * wallet-api2: printable ASCII 0x20 to 0x7e, 1 to 128 characters, not blank, with no `pxk_`
  * or `pxt_` in any letter case and no JWT or JWS (`eyJ…` and two more dot-separated base64url
  * parts, case-sensitive).

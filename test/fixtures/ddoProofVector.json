@@ -1,5 +1,5 @@
 {
-  "description": "Shared test vector for the DDO address proof (contract \"DDO address proof: wire format\"). credentialJson is the credential as sent, with the literals that JCS rewrites; jcs is its RFC 8785 canonical form; payloadSha256 the lowercase hex SHA-256 of jcs (UTF-8); message the text signed with EIP-191 personal_sign by the Hardhat test key 0 (never use it for anything real). Signatures are deterministic (RFC 6979). additionalDdos[0] has no id or chainId of its own, so its proof names the DDO's.",
+  "description": "Shared test vector for the DDO address proof (the same vector in wallet-api2, deltaDAO/pontusx-identity, and nautilus, deltaDAO/nautilus). credentialJson is the credential as sent, with the literals that JCS rewrites; jcs is its RFC 8785 canonical form; payloadSha256 the lowercase hex SHA-256 of jcs (UTF-8); message the text signed with EIP-191 personal_sign by the Hardhat test key 0 (never use it for anything real). Signatures are deterministic (RFC 6979). additionalDdos[0] has no id or chainId of its own, so its proof names the DDO's.",
   "signer": {
     "privateKey": "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
     "address": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"

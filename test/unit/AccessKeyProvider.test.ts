@@ -425,7 +425,7 @@ describe('WalletApi2CredentialProvider.withAccessKey', () => {
       expect(thrown.details.hint).to.match(/PONTUSX_WALLET_URL/)
     })
 
-    it('every contract code has a reason, and every nautilus code a hint', () => {
+    it('every wallet-api2 code has a reason, and every nautilus code a hint', () => {
       for (const code of ACCESS_KEY_CODES)
         expect(accessKeyCodeReason(code), code).to.equal('access-key')
       for (const code of OUT_OF_SCOPE_CODES)
