@@ -110,6 +110,13 @@ export function isCredentialShaped(value: string): boolean {
 
 /** `text` without access keys and tokens (`ACCESS_SECRET`), DPoP credentials and DPoP proofs. */
 export function maskAccessSecrets(text: string): string {
+  // A backslash or `%` can hide a key from the patterns (`pxk\u005f…`, `pxk%5F…`), so the pass
+  // runs on the text with its escapes undone too.
+  if (!/px[kt]_|dpop|eyJ|\\|%/i.test(text)) return text
+  return withEscapesUndone(text, maskAccessSecretsOnce)
+}
+
+function maskAccessSecretsOnce(text: string): string {
   if (!/px[kt]_|dpop|eyJ/i.test(text)) return text
   return text
     .replace(
