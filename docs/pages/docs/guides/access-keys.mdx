@@ -19,8 +19,8 @@ An admin of your organisation creates the key on the wallet UI's Access keys pag
 no rights. The admin turns on each one, so tell them what your script needs.
 
 - The wallet the key acts from. Pick the wallet of the address your script orders with.
-- Present, if you order credential-gated assets. The admin also adds the verifier of each node
-  you consume from and the credentials the assets ask for.
+- Present, if you order credential-gated assets. The admin also adds the credentials the
+  assets ask for. A key may present to any verifier.
 - Sign DDOs, only if you publish with a DID issuer.
 - An IP allowlist, if your runner has fixed egress IPs, and an expiry.
 
@@ -67,8 +67,8 @@ What happens:
   that was cut or mistyped fails here with `access_key_malformed`, without being sent anywhere.
 - Before a node session is opened, `prepare()` gets a token for the consumer (the address of
   `signer`) and asks the gateway what the key may do (`GET auth/account`). A key without a
-  wallet for that address, without this node's verifier, or without credentials fails here,
-  before anything is ordered or paid.
+  wallet for that address, without `present` or without credentials fails here, before
+  anything is ordered or paid.
 - The token is cached and renewed 30 seconds before it expires; concurrent calls share one
   renewal.
 
@@ -150,7 +150,7 @@ variables. Put the key there, not in the server's arguments:
 }
 ```
 
-Use a key with only **present** and only the verifiers and credentials the agent needs. A local
+Use a key with only **present** and only the credentials the agent needs. A local
 agent acts without a confirmation step, so whatever the key allows, the agent can do.
 
 ## 6. A deployed MCP server
@@ -215,7 +215,7 @@ token source and `WalletApi2VcSigner` throw `WaltIdWalletError` with the same `c
 | `access-key` | `wrong_endpoint`, `not_found` | The URL is not the API gateway, or the gateway is off | Developer: `PONTUSX_WALLET_URL`; operator: `API_GATEWAY_ENABLED` |
 | `access-key` | `organization_mismatch` | The key belongs to another organisation than `organization` | Developer |
 | `out-of-scope` | `consumer_mismatch`, `wallet_not_in_scope`, `wallet_mismatch`, `wallet_required` | The key has no wallet for the address that orders | Developer: order with the key's address; admin: add the wallet |
-| `out-of-scope` | `verifier_not_allowed` | This node's verifier is not in the key's scope | Admin |
+| `out-of-scope` | `verifier_unsigned_request` | The node's verifier sent an unsigned presentation request, which wallet-api2 refuses for access keys | Node operator: the verifier must sign its requests |
 | `out-of-scope` | `credential_not_in_scope` | A credential the asset asks for is not in the key's scope | Admin |
 | `out-of-scope` | `invalid_scope`, `scope_not_enabled`, `ddo_signing_disabled` | The key may not present, or may not sign DDOs | Admin |
 | `out-of-scope` | `did_web_holder_disabled` | Presenting or signing as the organisation is off for the key | Admin |
@@ -240,6 +240,9 @@ provider take no signal. `timeoutMs` bounds each of their requests.
 
 ## Security notes
 
+- A key may present its credentials to any verifier that signs its requests. wallet-api2
+  records the verifier's `client_id` and origin in the key's activity for every presentation.
+  Limit what a leaked key can disclose with the credentials you put in its scope.
 - The key is a bearer secret. Anyone who has it can get tokens until it expires, from any
   IP the allowlist permits, with a DPoP key of their own. Keep it in a secret manager, give it
   the fewest rights, an IP allowlist and a short expiry, and revoke it at once if it leaks.

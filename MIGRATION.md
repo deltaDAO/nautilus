@@ -64,7 +64,7 @@ credentials: new WalletApi2CredentialProvider({
 
 A script, CI job or MCP server that presents with a Hanko session token copied from a browser
 (valid at most 12 hours) uses an access key instead. An admin of the organisation creates it on
-the wallet UI's Access keys page and opts in to the rights it needs (wallet, present, verifiers,
+the wallet UI's Access keys page and opts in to the rights it needs (wallet, present,
 credentials):
 
 ```ts

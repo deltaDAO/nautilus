@@ -12,7 +12,8 @@ session token copied from a browser.
   `<PONTUSX_WALLET_URL>/api/gateway` for short-lived, DPoP-bound access tokens. The key never
   goes to a wallet route. By default nautilus asks for a token for the consumer's address.
   `prepare()` fails before a node session opens when the key has no wallet for the consumer,
-  lacks this node's verifier, or has no credentials.
+  cannot present, or has no credentials. A key may present to any verifier that signs its
+  requests.
 - `AccessKeyTokenSource` keeps the key in a private field, and printing it shows the key id
   only. It checks the key's form and checksum offline (`parseAccessKey`), makes one
   non-extractable P-256 DPoP key per instance (or uses a `DpopSigner`), accepts `https://` only

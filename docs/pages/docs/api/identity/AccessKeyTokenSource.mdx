@@ -26,7 +26,7 @@ const tokens = new AccessKeyTokenSource({
 })
 
 const account = await tokens.check() // GET auth/account: what the key may do
-console.log(account.walletId, account.verifiers, account.credentialIds)
+console.log(account.walletId, account.credentialIds)
 await tokens.revoke() // ends the token, the key keeps working
 
 // Or from PONTUSX_ACCESS_KEY / PONTUSX_ACCESS_KEY_FILE and PONTUSX_WALLET_URL
@@ -57,7 +57,7 @@ const fromEnv = AccessKeyTokenSource.fromEnv()
 | `getToken(signal?)` | A current token: the cached one, or a new one. Concurrent callers share one request. |
 | `authorize({ method, url, signal })` | The `Authorization`, `DPoP` (and `X-Access-Key-Actor`) headers for one request to the gateway. Refuses any other URL (`wrong_endpoint`). |
 | `invalidate(token?)` | Forgets the token, if it is still the current one. |
-| `check(signal?)` | `GET auth/account`: the key id and name, organisation, wallet and address, scopes, expiry, verifiers, credential ids, `presentAsOrg`, `ddoSigning` and the DDO signing identity (`signing: { keyId, did }`). |
+| `check(signal?)` | `GET auth/account`: the key id and name, organisation, wallet and address, scopes, expiry, credential ids, `presentAsOrg`, `ddoSigning` and the DDO signing identity (`signing: { keyId, did }`). |
 | `revoke(signal?)` | Ends the current token at the gateway (with its proof). Waits for a token request under way. |
 | `revokeKey(signal?)` | Revokes the key itself and all its tokens. Cannot be undone. |
 | `keyId` | `ak_…`, not secret. |
