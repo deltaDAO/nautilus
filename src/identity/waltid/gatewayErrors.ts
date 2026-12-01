@@ -119,7 +119,6 @@ export const OUT_OF_SCOPE_CODES: ReadonlySet<string> = new Set([
   'wallet_not_in_scope',
   'route_not_allowed',
   'scope_not_enabled',
-  'verifier_not_allowed',
   'verifier_unsigned_request',
   'credential_not_in_scope',
   'consumer_required',
@@ -197,8 +196,8 @@ export function defaultHint(code: string): string | undefined {
     case 'scope_not_enabled':
     case 'ddo_signing_disabled':
       return 'Admin: allow the action (present, sign DDOs) on the key; developer: request only scopes the key has.'
-    case 'verifier_not_allowed':
-      return "Admin: add this node's verifier to the key (Wallet UI → Access keys → the key → Scope)."
+    case 'verifier_unsigned_request':
+      return "Node operator: the node's verifier must sign its presentation requests (a signed request object, no redirect_uri: client id). wallet-api2 refuses unsigned requests for access keys."
     case 'credential_not_in_scope':
     case 'no_presentable_credentials':
       return 'Admin: add the credentials the asset asks for to the key (Wallet UI → Access keys → the key → Scope).'

@@ -648,7 +648,7 @@ describe('AccessKeyTokenSource: check, revoke, revokeKey', () => {
       keyId: 'key-1',
       did: 'did:web:org.test'
     })
-    expect(account.verifiers).to.have.length(1)
+    expect(account).not.to.have.property('verifiers')
     expect(account.credentialIds).to.deep.equal(['cred-1'])
   })
 

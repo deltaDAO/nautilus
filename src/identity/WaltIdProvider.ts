@@ -105,7 +105,7 @@ export interface WaltIdCredentialProviderOptions {
  *   `access_key_malformed`, `wrong_endpoint`, `gateway_unreachable`); `details.hint` says
  *   who fixes it;
  * - `out-of-scope`: the access key's scope does not allow this (`details.code`, e.g.
- *   `verifier_not_allowed`, `credential_not_in_scope`, `consumer_mismatch`,
+ *   `credential_not_in_scope`, `verifier_unsigned_request`, `consumer_mismatch`,
  *   `scope_not_enabled`): an organisation admin changes the key on the wallet UI's Access
  *   keys page, or the developer uses the key's own address and wallet.
  */

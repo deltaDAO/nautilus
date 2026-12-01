@@ -35,9 +35,6 @@ const account = (extra: Record<string, unknown>) =>
     walletId: 'w-key',
     address: ADDRESS.toLowerCase(),
     scopes: ['present'],
-    verifiers: [
-      { clientId: 'c', responseUriOrigin: `https://${VERIFIER_HOST}` }
-    ],
     credentialIds: ['cred-1'],
     ...extra
   })
@@ -125,33 +122,11 @@ describe('WalletApi2CredentialProvider.withAccessKey', () => {
       expect(thrown.details.code).to.equal('wallet_not_in_scope')
     })
 
-    it("when the key may not present to this node's verifier", async () => {
+    it('when the key holds no credentials, but not for any verifier', async () => {
       const gateway = mockGateway()
-      const thrown = await withKey(gateway)
-        .prepare(preparation(ADDRESS, 'other-verifier.test.invalid'))
-        .catch((e) => e)
-      expect(thrown.reason).to.equal('out-of-scope')
-      expect(thrown.details).to.include({
-        code: 'verifier_not_allowed',
-        verifierHost: 'other-verifier.test.invalid'
-      })
-      expect(thrown.details.allowedVerifiers).to.deep.equal([VERIFIER_HOST])
-      expect(thrown.message).to.match(/Admin: add that verifier to the key/)
-      expect(paths(gateway)).not.to.include(
-        'wallet/w-key/credentials/present/preview-handle'
+      await withKey(gateway).prepare(
+        preparation(ADDRESS, 'any-verifier.test.invalid')
       )
-    })
-
-    it('when the key may present to no verifier, or holds no credentials', async () => {
-      const none = mockGateway({
-        handle: (call) =>
-          call.path === 'auth/account' ? account({ verifiers: [] }) : undefined
-      })
-      const first = await withKey(none)
-        .prepare(preparation())
-        .catch((e) => e)
-      expect(first.reason).to.equal('out-of-scope')
-      expect(first.message).to.match(/may present to no verifier/)
 
       const empty = mockGateway({
         handle: (call) =>
@@ -182,16 +157,14 @@ describe('WalletApi2CredentialProvider.withAccessKey', () => {
     })
 
     it('runs the pre-flight again after a failure, so an admin fix takes effect', async () => {
-      let verifiers: unknown[] = []
+      let credentialIds: string[] = []
       const gateway = mockGateway({
         handle: (call) =>
-          call.path === 'auth/account' ? account({ verifiers }) : undefined
+          call.path === 'auth/account' ? account({ credentialIds }) : undefined
       })
       const credentials = withKey(gateway)
       await expect(credentials.prepare(preparation())).rejects.toThrow()
-      verifiers = [
-        { clientId: 'c', responseUriOrigin: `https://${VERIFIER_HOST}:443` }
-      ]
+      credentialIds = ['cred-1']
       await credentials.prepare(preparation())
       expect(paths(gateway).filter((p) => p === 'auth/account')).to.have.length(
         2
@@ -320,7 +293,6 @@ describe('WalletApi2CredentialProvider.withAccessKey', () => {
       ['route_not_allowed', 'out-of-scope'],
       ['scope_not_enabled', 'out-of-scope'],
       ['wallet_not_in_scope', 'out-of-scope'],
-      ['verifier_not_allowed', 'out-of-scope'],
       ['verifier_unsigned_request', 'out-of-scope'],
       ['credential_not_in_scope', 'out-of-scope'],
       ['consumer_required', 'out-of-scope'],
@@ -352,6 +324,10 @@ describe('WalletApi2CredentialProvider.withAccessKey', () => {
         expect(thrown.reason).to.equal(reason)
         expect(thrown.details.code).to.equal(code)
         expect(thrown.details.hint).to.be.a('string')
+        if (code === 'verifier_unsigned_request')
+          expect(defaultHint(code)).to.match(
+            /^Node operator: the node's verifier must sign/
+          )
         if (code === 'rate_limited')
           expect(thrown.details.retryAfter).to.equal(3)
       })

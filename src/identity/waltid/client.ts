@@ -114,7 +114,7 @@ export class WaltIdWalletError extends Error {
   /**
    * The machine-readable code of a refusal: wallet-api2's token endpoint for access keys
    * (`invalid_client`, `key_revoked`, …), its access-token routes and presentation guard
-   * (`token_expired`, `verifier_not_allowed`, …), the wallet UI's API gateway
+   * (`token_expired`, `credential_not_in_scope`, …), the wallet UI's API gateway
    * (`not_found`, `rate_limited`, …), or one of nautilus's own checks
    * (`access_key_malformed`, `wrong_endpoint`, `gateway_unreachable`, `network_error`,
    * `signer_failed`, `consumer_mismatch`, `message_unexpected`, …).

@@ -4,7 +4,7 @@
  * pontus-x-stack workspace).
  *
  *   1. An organisation admin creates a key (`pxk_…`) on the wallet UI's Access keys page and
- *      picks its scope: wallets, actions (present, sign DDOs), verifiers, credentials.
+ *      picks its scope: wallets, actions (present, sign DDOs), credentials.
  *   2. `POST auth/access-key/token` at the wallet UI's API gateway exchanges the key for a
  *      short-lived access token (`pxt_…`, about 10 minutes), bound with DPoP (RFC 9449) to a
  *      P-256 key that this object makes in memory and never exports.
@@ -511,7 +511,7 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
 
   /**
    * Gets a token if needed, then asks the gateway what the key may do (`GET auth/account`):
-   * its wallet and address, the verifiers and credential ids it may present, whether it may
+   * its wallet and address, the credential ids it may present, whether it may
    * act as the organisation, and its DDO signing identity. A dry run before ordering.
    */
   async check(signal?: AbortSignal): Promise<AccessKeyAccount> {

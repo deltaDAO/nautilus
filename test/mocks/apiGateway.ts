@@ -167,7 +167,6 @@ export interface Call {
 export interface KeyScope {
   wallets: { walletId: string; address: string }[]
   actions: string[]
-  verifiers: { clientId: string; responseUriOrigin: string }[]
   credentialIds: string[]
   presentAsOrg: boolean
   ddoSigning: boolean
@@ -205,12 +204,6 @@ export function mockGateway(options: GatewayOptions = {}) {
   const scope: KeyScope = {
     wallets: [{ walletId: 'w-key', address: ADDRESS.toLowerCase() }],
     actions: ['present'],
-    verifiers: [
-      {
-        clientId: `x509_san_dns:${VERIFIER_HOST}`,
-        responseUriOrigin: `https://${VERIFIER_HOST}`
-      }
-    ],
     credentialIds: ['cred-1'],
     presentAsOrg: false,
     ddoSigning: false,
@@ -463,7 +456,6 @@ export function mockGateway(options: GatewayOptions = {}) {
           scopes: live.scopes,
           expiresAt: '2027-03-01T00:00:00Z',
           tokenExpiresAt: new Date(Date.now() + 600_000).toISOString(),
-          verifiers: scope.verifiers,
           credentialIds: scope.credentialIds,
           presentAsOrg: scope.presentAsOrg,
           ddoSigning: scope.ddoSigning,

@@ -163,8 +163,6 @@ export interface AccessKeyAccount {
   expiresAt: string
   /** When this token expires (ISO 8601). */
   tokenExpiresAt: string
-  /** The verifiers the key may present to: exact `client_id`, `response_uri` origin. */
-  verifiers: { clientId: string; responseUriOrigin: string }[]
   /** The credential ids the key may present (no claim values). */
   credentialIds: string[]
   /** Whether the key may present (and sign DDOs) as the organisation's did:web. */
@@ -440,7 +438,7 @@ export class WalletApi2HttpClient implements WalletApi2 {
 
   /**
    * What `GET /auth/account` answers for an access token: the key, its wallet and what its
-   * scope allows (verifiers, credential ids, did:web switch, DDO signing identity).
+   * scope allows (credential ids, did:web switch, DDO signing identity).
    */
   async account(signal?: AbortSignal): Promise<AccessKeyAccount> {
     const data = await this.request('auth/account', 'GET', undefined, signal)
@@ -718,15 +716,6 @@ function readAccount(data: unknown): AccessKeyAccount | undefined {
     scopes: stringArray(data.scopes),
     expiresAt: str(data.expiresAt, 64) ?? '',
     tokenExpiresAt: str(data.tokenExpiresAt, 64) ?? '',
-    verifiers: (Array.isArray(data.verifiers) ? data.verifiers : [])
-      .filter(isRecord)
-      .flatMap((entry) => {
-        const clientId = str(entry.clientId)
-        const responseUriOrigin = str(entry.responseUriOrigin)
-        return clientId && responseUriOrigin
-          ? [{ clientId, responseUriOrigin }]
-          : []
-      }),
     credentialIds: stringArray(data.credentialIds),
     presentAsOrg: data.presentAsOrg === true,
     ddoSigning: data.ddoSigning === true,

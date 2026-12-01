@@ -282,8 +282,9 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
    * With an access key: gets a token for the consumer's address (a refusal of the key is
    * `access-key`), checks that the token acts from the consumer and from a pinned
    * `walletId`, and runs the pre-flight (`check()`, at most once a minute per token): a key
-   * whose scope allows no presenting, not this node's verifier, or no credentials fails
-   * here (`out-of-scope`, `no-matching-credential`), before a session is opened.
+   * whose scope allows no presenting, or that has no credentials, fails here
+   * (`out-of-scope`, `no-matching-credential`), before a session is opened. A key may
+   * present to any verifier.
    */
   async prepare(context: CredentialPreparation): Promise<void> {
     const source = this.#source
@@ -293,7 +294,7 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
     }
     await this.accessKeyWallet(context.consumerAddress)
     try {
-      await this.checkAccount(source, context)
+      await this.checkAccount(source)
     } catch (error) {
       this.#preflight = undefined
       throw error
@@ -301,10 +302,7 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
   }
 
   /** The pre-flight's verdict for `context`; throws when the key cannot present. */
-  private async checkAccount(
-    source: AccountTokenSource,
-    context: CredentialPreparation
-  ): Promise<void> {
+  private async checkAccount(source: AccountTokenSource): Promise<void> {
     const token = await source.getToken()
     const cached = this.#preflight
     if (
@@ -334,43 +332,6 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
         { code: 'scope_not_enabled', hint: defaultHint('scope_not_enabled') },
         'out-of-scope'
       )
-    if (!account.verifiers.length)
-      throw new CredentialPresentationError(
-        `${key} may present to no verifier. Admin: add the verifier of ${context.node.nodeUri} (${KEY_SCOPE_PAGE}).`,
-        {
-          code: 'verifier_not_allowed',
-          hint: defaultHint('verifier_not_allowed')
-        },
-        'out-of-scope'
-      )
-
-    let announced: string | undefined
-    try {
-      announced = (await context.node.getSsiCapabilities?.())
-        ?.verifierPublicHost
-    } catch {
-      announced = undefined
-    }
-    const allowed = new Set(
-      account.verifiers.map((verifier) =>
-        normalizeVerifierHost(verifier.responseUriOrigin)
-      )
-    )
-    const verifierHost = announced ?? this.#options.expectedVerifierHost
-    if (verifierHost) {
-      const host = normalizeVerifierHost(verifierHost)
-      if (!allowed.has(host))
-        throw new CredentialPresentationError(
-          `${key} may present to ${[...allowed].map((h) => sanitize(h, 100, null)).join(', ')}, not to the verifier of ${context.node.nodeUri} (${sanitize(host, 100, null)}). Admin: add that verifier to the key (${KEY_SCOPE_PAGE}).`,
-          {
-            code: 'verifier_not_allowed',
-            verifierHost: host,
-            allowedVerifiers: [...allowed],
-            hint: defaultHint('verifier_not_allowed')
-          },
-          'out-of-scope'
-        )
-    }
 
     if (!account.credentialIds.length)
       throw new CredentialPresentationError(
