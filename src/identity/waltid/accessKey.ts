@@ -70,8 +70,29 @@ const ACCESS_TOKEN = /^pxt_[0-9A-Za-z]{43}$/
 const WALLET_ID = /^[A-Za-z0-9._~:@+-]{1,200}$/
 const BASE62 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
 
-/** What `X-Access-Key-Actor` may hold: printable ASCII, 1 to 128 characters. */
+/**
+ * The actor header rule (contract "Actor header rule"), shared with the gateway and
+ * wallet-api2: printable ASCII 0x20 to 0x7e, 1 to 128 characters, not blank, with no `pxk_`
+ * or `pxt_` in any letter case and no JWT or JWS (`eyJ…` and two more dot-separated base64url
+ * parts, case-sensitive).
+ */
 const ACTOR = /^[\x20-\x7e]{1,128}$/
+const ACTOR_SECRET = /px[kt]_/i
+const ACTOR_JWT = /eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*/
+
+/** Why `value` cannot be sent as `X-Access-Key-Actor`, or `undefined` when it can. */
+export function actorProblem(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !ACTOR.test(value))
+    return 'the actor must be printable ASCII (0x20 to 0x7e), 1 to 128 characters'
+  if (!value.trim()) return 'the actor must not be blank'
+  if (ACTOR_SECRET.test(value))
+    return 'the actor must not contain an access key or token (pxk_, pxt_)'
+  if (ACTOR_JWT.test(value)) return 'the actor must not contain a JWT'
+  return undefined
+}
+
+const ACTOR_HINT =
+  'Developer: send an opaque user id as actor: printable ASCII, 1 to 128 characters, never a key, token or JWT.'
 
 /** Codes after which the key is not sent again by this object. */
 const KEY_REFUSED = /^(?:invalid_client|key_[a-z_]+)$/
@@ -194,9 +215,11 @@ export interface AccessKeyTokenSourceOptions {
    * The source sends it as `X-Access-Key-Actor` on wallet calls, never to the token endpoint.
    * wallet-api2 records it in the key's activity as claimed and unverified. It only attributes
    * calls in the audit log and grants nothing. Pass a string, or a function that the source
-   * calls on every request (for example to read the request context). The value must be
-   * printable ASCII, at most 128 characters. Never put an inbound OAuth token here, because
-   * the MCP no-passthrough rule forbids it.
+   * calls on every request (for example to read the request context); a function may return
+   * `undefined` for no actor. The value must be printable ASCII (0x20 to 0x7e), 1 to 128
+   * characters and not blank. A value that contains `pxk_` or `pxt_` (any case) or a JWT is
+   * refused before anything is sent. Never put an inbound OAuth token here, because the MCP
+   * no-passthrough rule forbids it.
    */
   actor?: string | (() => string | undefined | Promise<string | undefined>)
   /**
@@ -315,15 +338,16 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
         ? readKeyFile(options.accessKeyFile)
         : options.accessKey
     const parsed = parseAccessKey(accessKey)
-    if (
-      options.actor !== undefined &&
-      typeof options.actor !== 'function' &&
-      !(typeof options.actor === 'string' && ACTOR.test(options.actor))
-    )
-      throw new WaltIdWalletError(
-        'create',
-        'actor must be printable ASCII, 1 to 128 characters, or a function returning such a string'
-      )
+    if (options.actor !== undefined && typeof options.actor !== 'function') {
+      const problem = actorProblem(options.actor)
+      if (problem)
+        throw new WaltIdWalletError(
+          'create',
+          `${problem}; pass an opaque user id, or a function that returns one`,
+          undefined,
+          { code: 'invalid_request', hint: ACTOR_HINT }
+        )
+    }
     this.#allowInsecureTransport = options.allowInsecureTransport === true
     this.gateway = normalizeGateway(
       options.gateway,
@@ -584,18 +608,14 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
     const option = this.#actor
     if (option === undefined) return undefined
     const value = typeof option === 'function' ? await option() : option
-    if (value === undefined || value === '') return undefined
-    if (typeof value !== 'string' || !ACTOR.test(value))
-      throw new WaltIdWalletError(
-        'authorize',
-        'the actor must be printable ASCII, 1 to 128 characters',
-        undefined,
-        {
-          code: 'invalid_request',
-          hint: 'Developer: send an opaque user id as actor (never a token).'
-        }
-      )
-    return value
+    if (value === undefined) return undefined
+    const problem = actorProblem(value)
+    if (problem)
+      throw new WaltIdWalletError('authorize', problem, undefined, {
+        code: 'invalid_request',
+        hint: ACTOR_HINT
+      })
+    return value as string
   }
 
   /**

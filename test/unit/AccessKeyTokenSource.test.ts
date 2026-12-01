@@ -9,7 +9,10 @@ import {
   jwtVerify
 } from 'jose'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AccessKeyTokenSource } from '../../src/identity/waltid/accessKey.js'
+import {
+  AccessKeyTokenSource,
+  actorProblem
+} from '../../src/identity/waltid/accessKey.js'
 import { WaltIdWalletError } from '../../src/identity/waltid/client.js'
 import { WalletApi2HttpClient } from '../../src/identity/waltid/wallet2.js'
 import {
@@ -866,6 +869,55 @@ describe('AccessKeyTokenSource: deployed MCP servers', () => {
       /actor must be printable ASCII/
     )
     expect(() => source(gateway, { actor: 'ü' })).to.throw(/printable ASCII/)
+  })
+
+  it('applies the shared actor rule: spaces yes, blanks, keys, tokens and JWTs no', async () => {
+    const gateway = mockGateway()
+    for (const ok of ['Jane Doe', 'user-42', '~', 'x'.repeat(128), 'eyJ only'])
+      expect(actorProblem(ok), ok).to.equal(undefined)
+    for (const bad of [
+      '',
+      ' ',
+      '   ',
+      'x'.repeat(129),
+      'tab\there',
+      'ü',
+      'pxk_abc',
+      'PXT_abc',
+      'user pXk_1',
+      'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln',
+      'Bearer eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.'
+    ])
+      expect(actorProblem(bad), bad).to.be.a('string')
+    // A JWT is recognised by its case-sensitive `eyJ` start only
+    expect(actorProblem('EYJa.b.c')).to.equal(undefined)
+
+    for (const bad of [' ', 'pxt_x', 'a.eyJx.y.z'])
+      expect(() => source(gateway, { actor: bad }), bad).to.throw(
+        WaltIdWalletError
+      )
+
+    let user: string | undefined = 'Jane Doe'
+    const tokens = source(gateway, { actor: () => user })
+    const wallet = client(gateway, tokens)
+    await wallet.account()
+    expect(gateway.calls.at(-1)?.headers.get('x-access-key-actor')).to.equal(
+      'Jane Doe'
+    )
+    user = undefined
+    await wallet.account()
+    expect(gateway.calls.at(-1)?.headers.get('x-access-key-actor')).to.equal(
+      null
+    )
+    const before = gateway.calls.length
+    for (const bad of ['', '  ', `pxk_${'a'.repeat(10)}`]) {
+      user = bad
+      await expect(wallet.account(), bad).rejects.toMatchObject({
+        code: 'invalid_request'
+      })
+    }
+    // Refused before anything was sent
+    expect(gateway.calls.length).to.equal(before)
   })
 
   it('refreshes for days with one request per renewal, shared by concurrent callers', async () => {
