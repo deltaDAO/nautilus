@@ -1,0 +1,27 @@
+{
+  "description": "Shared test vector for the DDO address proof (the same vector in wallet-api2, deltaDAO/pontusx-identity, and nautilus, deltaDAO/nautilus). credentialJson is the credential as sent, with the literals that JCS rewrites; jcs is its RFC 8785 canonical form; payloadSha256 the lowercase hex SHA-256 of jcs (UTF-8); message the text signed with EIP-191 personal_sign by the Hardhat test key 0 (never use it for anything real). Signatures are deterministic (RFC 6979). additionalDdos[0] has no id or chainId of its own, so its proof names the DDO's.",
+  "signer": {
+    "privateKey": "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
+    "address": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
+  },
+  "issuedAt": "2026-12-01T17:30:00Z",
+  "chainId": 32456,
+  "did": "did:ope:caf95ecc8fed074f227f834dda3c301e24789fd3f63682dbb73d50e82648a965",
+  "credentialJson": "{\"type\":[\"VerifiableCredential\"],\"issuer\":\"did:web:org.example\",\"@context\":[\"https://www.w3.org/2018/credentials/v1\"],\"id\":\"did:ope:caf95ecc8fed074f227f834dda3c301e24789fd3f63682dbb73d50e82648a965\",\"version\":\"5.0.0\",\"credentialSubject\":{\"nftAddress\":\"0x1a1A1A1A1a1A1A1a1A1a1a1a1a1a1a1A1A1a1a1a\",\"chainId\":32456,\"metadata\":{\"name\":\"Daten \\u20ac ü 🚀\",\"size\":1.50,\"ratio\":1E-7,\"big\":1e21,\"count\":100,\"neg\":-0.0,\"tab\":\"a\\tb\"}},\"additionalDdos\":[{\"type\":\"Example\",\"data\":{\"z\":true,\"a\":[1.0,2.50,null],\"text\":\"line\\nbreak\"}}]}",
+  "jcs": "{\"@context\":[\"https://www.w3.org/2018/credentials/v1\"],\"additionalDdos\":[{\"data\":{\"a\":[1,2.5,null],\"text\":\"line\\nbreak\",\"z\":true},\"type\":\"Example\"}],\"credentialSubject\":{\"chainId\":32456,\"metadata\":{\"big\":1e+21,\"count\":100,\"name\":\"Daten € ü 🚀\",\"neg\":0,\"ratio\":1e-7,\"size\":1.5,\"tab\":\"a\\tb\"},\"nftAddress\":\"0x1a1A1A1A1a1A1A1a1A1a1a1a1a1a1a1A1A1a1a1a\"},\"id\":\"did:ope:caf95ecc8fed074f227f834dda3c301e24789fd3f63682dbb73d50e82648a965\",\"issuer\":\"did:web:org.example\",\"type\":[\"VerifiableCredential\"],\"version\":\"5.0.0\"}",
+  "payloadSha256": "8184782817ea3cdd65f91679b92a66e856ea77cdae7aaada51f5acce03d989c1",
+  "message": "Pontus-X DDO signing v1\nchainId: 32456\ndid: did:ope:caf95ecc8fed074f227f834dda3c301e24789fd3f63682dbb73d50e82648a965\npayloadSha256: 8184782817ea3cdd65f91679b92a66e856ea77cdae7aaada51f5acce03d989c1\nissuedAt: 2026-12-01T17:30:00Z",
+  "signature": "0x53fed93480a6de2aec09ef9c73374c7fff5673d3e548770f2d5ce066099826d3322cd43251be300c4160d45f15e9e8add293cbadfe3ca26794bbe0eb2868f4d61b",
+  "additionalDdos": [
+    {
+      "entryJson": "{\"type\":\"Example\",\"data\":{\"z\":true,\"a\":[1.0,2.50,null],\"text\":\"line\\nbreak\"}}",
+      "jcs": "{\"data\":{\"a\":[1,2.5,null],\"text\":\"line\\nbreak\",\"z\":true},\"type\":\"Example\"}",
+      "payloadSha256": "23e282ddca1b496a4143c42329bf2fec0a864bed465ecf1142a5d8967c856c3e",
+      "did": "did:ope:caf95ecc8fed074f227f834dda3c301e24789fd3f63682dbb73d50e82648a965",
+      "chainId": 32456,
+      "message": "Pontus-X DDO signing v1\nchainId: 32456\ndid: did:ope:caf95ecc8fed074f227f834dda3c301e24789fd3f63682dbb73d50e82648a965\npayloadSha256: 23e282ddca1b496a4143c42329bf2fec0a864bed465ecf1142a5d8967c856c3e\nissuedAt: 2026-12-01T17:30:00Z",
+      "signature": "0x801bc0fd05d2e0d0113205605dfcc85e60dfd120cf8e4f81fe68114b8584e75e658b8a770c8456aa3d0158c07b2c46050ccd23e960fb64233ea6ac1d055629211b"
+    }
+  ],
+  "requestBody": "{\"type\":[\"VerifiableCredential\"],\"issuer\":\"did:web:org.example\",\"@context\":[\"https://www.w3.org/2018/credentials/v1\"],\"id\":\"did:ope:caf95ecc8fed074f227f834dda3c301e24789fd3f63682dbb73d50e82648a965\",\"version\":\"5.0.0\",\"credentialSubject\":{\"nftAddress\":\"0x1a1A1A1A1a1A1A1a1A1a1a1a1a1a1a1A1A1a1a1a\",\"chainId\":32456,\"metadata\":{\"name\":\"Daten € ü 🚀\",\"size\":1.5,\"ratio\":1e-7,\"big\":1e+21,\"count\":100,\"neg\":0,\"tab\":\"a\\tb\"}},\"additionalDdos\":[{\"type\":\"Example\",\"data\":{\"z\":true,\"a\":[1,2.5,null],\"text\":\"line\\nbreak\"}}],\"addressProof\":{\"message\":\"Pontus-X DDO signing v1\\nchainId: 32456\\ndid: did:ope:caf95ecc8fed074f227f834dda3c301e24789fd3f63682dbb73d50e82648a965\\npayloadSha256: 8184782817ea3cdd65f91679b92a66e856ea77cdae7aaada51f5acce03d989c1\\nissuedAt: 2026-12-01T17:30:00Z\",\"signature\":\"0x53fed93480a6de2aec09ef9c73374c7fff5673d3e548770f2d5ce066099826d3322cd43251be300c4160d45f15e9e8add293cbadfe3ca26794bbe0eb2868f4d61b\"},\"additionalProofs\":[{\"message\":\"Pontus-X DDO signing v1\\nchainId: 32456\\ndid: did:ope:caf95ecc8fed074f227f834dda3c301e24789fd3f63682dbb73d50e82648a965\\npayloadSha256: 23e282ddca1b496a4143c42329bf2fec0a864bed465ecf1142a5d8967c856c3e\\nissuedAt: 2026-12-01T17:30:00Z\",\"signature\":\"0x801bc0fd05d2e0d0113205605dfcc85e60dfd120cf8e4f81fe68114b8584e75e658b8a770c8456aa3d0158c07b2c46050ccd23e960fb64233ea6ac1d055629211b\"}]}"
+}

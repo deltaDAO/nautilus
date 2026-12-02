@@ -149,6 +149,24 @@ which step failed. With [`WalletApi2CredentialProvider`](/docs/api/identity/Wall
 | `none-selected` | `onSelectCredentials` chose nothing, or something that was not offered. |
 | `wallet-failed` | wallet-api2 failed. |
 | `verifier-rejected` | The verifier refused the presentation. nautilus then reads `ssiStatus` and, when it names failed checks, throws a `PolicyDeniedError` with this error as `cause`. |
+| `access-key` | The [access key](/docs/guides/access-keys) could not get a token, or the gateway refused its token. `details.code` says why (`invalid_client`, `key_revoked`, `ip_not_allowed`, …), and `details.hint` says who fixes it. |
+| `out-of-scope` | The access key's scope does not allow this (`credential_not_in_scope`, `consumer_mismatch`, `consumer_binding_required`, `verifier_unsigned_request`, …). An organisation admin changes the key. |
+
+The guide's [error table](/docs/guides/access-keys#errors) lists every access-key code with
+its cause and who fixes it, and [Retries](/docs/guides/access-keys#retries) lists the refusals
+the token source answers from memory. nautilus prints no access keys (`pxk_…`), access tokens
+(`pxt_…`) or DPoP proofs at any `NAUTILUS_DEBUG` level, also when a logged body escapes them
+(`pxk\u005f…`, `pxk%5F…`).
+
+### `dpop_invalid` after a wallet restart
+
+wallet-api2 refuses a DPoP proof whose `iat` is older than its last restart, so a proof can't
+be replayed across a restart. A proof that nautilus made just before the restart, or on a
+machine whose clock runs a little behind, gets `dpop_invalid`: 400 at the token endpoint, 401
+on wallet calls. nautilus sends such a request once more with a fresh proof, and that one
+passes. If `dpop_invalid` comes back a second time, nautilus stops and reports it. Then check
+that the machine's clock is synchronised (NTP), and that `PONTUSX_WALLET_URL` matches the
+wallet's public URL.
 
 ### Too many pending sessions
 

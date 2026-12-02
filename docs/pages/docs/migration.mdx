@@ -15,6 +15,19 @@ New to nautilus rather than upgrading? Start with
 [Getting Started](/docs/getting-started) instead — this page assumes you know v1.
 :::
 
+## Upgrading to 2.0.0-beta.4
+
+:::warning
+2.0.0-beta.4 breaks compatibility with
+[OceanProtocolEnterprise ocean-node](https://github.com/OceanProtocolEnterprise/ocean-node)
+and its SSI stack. Do not upgrade a project that consumes from or publishes to those nodes.
+Pin `2.0.0-beta.3` instead:
+
+```bash
+npm install @deltadao/nautilus@2.0.0-beta.3
+```
+:::
+
 ## ocean.js 10 and ddo-js 1.1
 
 nautilus now depends on `@oceanprotocol/lib` 10.1.0 and `@oceanprotocol/ddo-js` 1.1.0, and
@@ -50,10 +63,9 @@ needs ocean.js `^10.1.0` as its peer:
 
 ## Nodes with the native SSI module (pontusx-node)
 
-Nodes that replaced the policy server with the native SSI module (ocean-node with walt.id
-verifier-api2, OpenID4VP 1.0 and DCQL) are supported next to policy-server nodes. nautilus tells
-them apart by the `ssi` block in the node's status, so code for policy-server nodes needs no
-change. See [credential-gated assets](/docs/guides/identity#nodes-with-the-native-ssi-module)
+From 2.0.0-beta.4, nautilus supports nodes that replaced the policy server with the native
+SSI module (ocean-node with walt.id verifier-api2, OpenID4VP 1.0 and DCQL). Policy-server nodes (OceanProtocolEnterprise ocean-node) need `2.0.0-beta.3`.
+See [Upgrading to 2.0.0-beta.4](#upgrading-to-200-beta4). See [credential-gated assets](/docs/guides/identity#nodes-with-the-native-ssi-module)
 for the flow.
 
 ### Consuming: swap the credential provider
@@ -78,9 +90,9 @@ credentials: new WalletApi2CredentialProvider({
 Each provider speaks one protocol: `WaltIdCredentialProvider` refuses a request from a node
 with the native SSI module, and `WalletApi2CredentialProvider` a policy server's, both with a
 `CredentialPresentationError` whose `reason` is `request-invalid`. wallet-api2 accepts the
-account's session token only (a Hanko session JWT on the pontusx platform); nautilus cannot
-derive it from the EVM key. By default the provider presents from the organisation wallet of
-the consumer's address.
+account's session token (a Hanko session JWT on the pontusx platform), which nautilus cannot
+derive from the EVM key, or an access key that an organisation admin issued (see below). By
+default the provider presents from the organisation wallet of the consumer's address.
 
 `access()`, `compute()` and `freeCompute()` keep their signatures. On these nodes nautilus
 opens one SSI session per gated service on every call (none is cached: the node consumes it),
@@ -108,6 +120,43 @@ const nautilus = await Nautilus.create(signer, {
 The SSI commands (`ssiInitiate`, `ssiStatus`, `validateRego`) go over HTTP only and are signed
 on their own: a P2P node URI or a pre-computed signature is refused with an `OceanNodeError`.
 Use the node's HTTP URL, and a Signer or a node auth token.
+
+### Replace a copied Hanko token with an access key
+
+A script, CI job or MCP server that presents with a Hanko session token copied from a browser
+(valid at most 12 hours) uses an access key instead. An admin of the organisation creates it on
+the wallet UI's Access keys page and opts in to the rights it needs (wallet, present,
+credentials):
+
+```ts
+// Before: a copied browser session
+credentials: new WalletApi2CredentialProvider({
+  walletApi: 'https://wallet-api.example.org',
+  token: process.env.HANKO_TOKEN
+})
+
+// After: reads PONTUSX_ACCESS_KEY and PONTUSX_WALLET_URL. nautilus renews the short-lived, DPoP-bound tokens.
+credentials: WalletApi2CredentialProvider.fromEnv()
+```
+
+The gateway is the wallet UI's URL plus `/api/gateway`, not the wallet-api2 URL. Remove the
+copied token from the pipeline's secrets. The guide
+[Use an access key in scripts, CI and MCP](/docs/guides/access-keys) covers setup, CI and MCP
+servers.
+
+To publish with a DID issuer over an access key, pass the chain signer that publishes to
+[`WalletApi2VcSigner.withAccessKey({ signer, … })`](/docs/api/signing/WalletApi2VcSigner) or
+`fromEnv({ signer, … })`. It signs the DDO address proof that wallet-api2 requires, and its
+address must be the address of the key's wallet.
+
+`CredentialPresentationReason` gains `access-key` and `out-of-scope`. An exhaustive `switch`
+over it needs two more cases. The address sign-in (`withAddressSignIn`, `AddressSignIn`, the
+reasons `sign-in` and `not-permitted`) was never released and is gone; access keys replace it.
+
+The legacy walt.id v1 client now signs only a login nonce (`assertLegacyNonce`) and refuses
+anything else with `message_unexpected`. The remote MCP gateway (`pontusx-nautilus-mcp`) still
+logs in to legacy walt.id, so it must stay on `@deltadao/nautilus` `2.0.0-beta.3` until it moves
+to wallet-api2 with an access key.
 
 ### Publishing: `SSIpolicyV2` in place of `SSIpolicy`
 
@@ -889,7 +938,9 @@ const nautilus = await Nautilus.create(signer, { // [!code ++]
 (32456) and OP Sepolia (11155420). On a chain it does not know, pass the addresses
 explicitly in `config`.
 
-v2 needs an OceanProtocolEnterprise ocean-node 4.2.x. For access to the deltaDAO test
+From 2.0.0-beta.4, v2 supports nodes with the native SSI module, such as pontusx-node. Nodes
+with a policy server (OceanProtocolEnterprise ocean-node 4.2.x) need `2.0.0-beta.3`. See
+[Upgrading to 2.0.0-beta.4](#upgrading-to-200-beta4). For access to the deltaDAO test
 environment, or to have your own ocean-node run as a service, contact deltaDAO at
 https://delta-dao.com/contact or contact@delta-dao.com.
 
@@ -1046,6 +1097,7 @@ const { url, transferTxId, reusedOrder } = await nautilus.access({ assetDid }) /
 
 If the node has a policy server and the asset or service has `credentials`, nautilus opens
 the policy-server session before placing any order — so a refusal costs nothing. See §10.
+Policy-server nodes (OceanProtocolEnterprise ocean-node) need `2.0.0-beta.3`.
 
 A non-zero provider fee is paid only within `maxProviderFee` or with `confirmProviderFees`;
 v1 paid whatever the node quoted. See
@@ -1114,7 +1166,15 @@ empty, `metadata.algorithm.container.consumerParameters`). A mismatch throws a
 
 ## 10. Credential-gated assets
 
-New in v2. nautilus opens the policy-server session itself and carries it into the download
+New in v2. From 2.0.0-beta.4, nautilus supports nodes with the native SSI module
+(pontusx-node). Use a `WalletApi2CredentialProvider` and `addSsiPolicyV2()`. See
+[nodes with the native SSI module](#nodes-with-the-native-ssi-module-pontusx-node).
+
+### Nodes with a policy server
+
+Policy-server nodes (OceanProtocolEnterprise ocean-node) need `2.0.0-beta.3`. The rest of this section applies to that version.
+
+nautilus opens the policy-server session itself and carries it into the download
 or compute call. An asset gated by addresses only needs nothing more. For an asset whose
 `SSIpolicy` asks for credentials, configure a credential provider: it answers the
 presentation request from your wallet (fetch the presentation definition, authenticate,
@@ -1153,10 +1213,6 @@ const { url } = await nautilus.access({ assetDid: 'did:ope:…' })
   `startCompute`); its publish-time actions (`newDDO`, `updateDDO`, `validateDDO`,
   `encrypt`, `decrypt`) allow every request.
 :::
-
-For a node with the native SSI module (pontusx-node), use a `WalletApi2CredentialProvider`
-and `addSsiPolicyV2()`: see
-[nodes with the native SSI module](#nodes-with-the-native-ssi-module-pontusx-node).
 
 See [credential-gated assets](/docs/guides/identity) for the full picture.
 

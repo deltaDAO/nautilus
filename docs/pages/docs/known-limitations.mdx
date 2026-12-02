@@ -27,6 +27,9 @@ change outside nautilus.
 
 ## The credential type alone is not a reliable gate
 
+This limitation applies to nodes with a policy server. Policy-server nodes
+(OceanProtocolEnterprise ocean-node) need `2.0.0-beta.3`. See [Upgrading to 2.0.0-beta.4](/docs/migration#upgrading-to-200-beta4).
+
 The credential check of a gated asset runs in the node's policy server and the walt.id
 verifier, not in nautilus. In this release, the type of a presented credential alone is not a
 reliable gate: a consumer can get past a check that relies on the type without holding a

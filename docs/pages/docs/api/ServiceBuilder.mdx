@@ -148,6 +148,13 @@ trusted algorithm, so `serviceIds` is finally honoured — see
 New in DDO v5: credentials sit on services as well as assets, so one service can be
 restricted while another needs no credential (allow-listed accounts only).
 
+For a node with the native SSI module, gate the service with
+[`addSsiPolicyV2`](/docs/api/servicebuilder/addSsiPolicyV2). The service's values and the
+asset's must all be satisfied.
+
+Policy-server nodes (OceanProtocolEnterprise ocean-node) need `2.0.0-beta.3`. With that
+version, gate the service with `addRequestCredentials`:
+
 ```ts twoslash
 import {
   CredentialListTypes,
@@ -175,10 +182,6 @@ const service = new ServiceBuilder<ServiceTypes.ACCESS, FileTypes.URL>({
 A service-level gate runs with the policy server's default VC and VP policies only: see
 [`addRequestCredentials`](/docs/api/servicebuilder/addRequestCredentials) and
 [Credential-gated assets](/docs/guides/identity).
-
-For a node with the native SSI module, gate the service with
-[`addSsiPolicyV2`](/docs/api/servicebuilder/addSsiPolicyV2) instead: the service's values
-and the asset's must all be satisfied.
 
 ## Attaching it to an asset
 

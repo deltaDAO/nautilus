@@ -26,9 +26,6 @@ const { jobs } = await nautilus.freeCompute({ // [!code focus]
 New in v2. The environment must expose a `free` configuration, and its access list may
 still restrict who can use it — an environment without one throws, naming it.
 
-Policy-server sessions are still opened for every input, as for
-[`compute`](/docs/api/nautilus/compute): free of charge is not the same as ungated.
-
 On a node with the native SSI module, nautilus opens and verifies an SSI session for every
 input whose asset or service has an `SSIpolicyV2` (or deprecated `SSIpolicy`) entry,
 algorithm included, before it sends the job. The job start carries them as
@@ -39,6 +36,10 @@ with `source: 'ssi'` and the node's `policyResults` (`scope`, and the DCQL query
 sent. Two inputs that
 are services of the same asset and each need their own session are refused with an `Error`,
 since the node looks sessions up by DID.
+
+On a node with a policy server, policy-server sessions are still opened for every input, as
+for [`compute`](/docs/api/nautilus/compute). Free of charge is not the same as ungated.
+Policy-server nodes (OceanProtocolEnterprise ocean-node) need `2.0.0-beta.3`.
 
 A free job settles like a paid one: once the algorithm has stopped, the node reports `71`
 (`JobSettle`) until its payment-claim run moves the job on to `70`, although nothing is

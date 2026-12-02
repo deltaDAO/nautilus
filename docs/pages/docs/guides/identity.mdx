@@ -1,5 +1,5 @@
 ---
-description: Publish and consume credential-gated assets with verifiable credentials, on nodes with the native SSI module (OpenID4VP 1.0, walt.id wallet-api2) or a policy server, and how to swap in your own wallet provider.
+description: Publish and consume credential-gated assets with verifiable credentials on nodes with the native SSI module (OpenID4VP 1.0, walt.id wallet-api2), and how to swap in your own wallet provider. Policy-server nodes need 2.0.0-beta.3.
 ---
 
 # Credential-gated assets
@@ -12,9 +12,12 @@ This is new in nautilus v2. It did not exist in v1, because the stack it depends
 
 ## Two stacks
 
-nautilus speaks both, and picks per node from its status:
+From 2.0.0-beta.4, nautilus supports nodes with the native SSI module, used through walt.id
+wallet-api2 with a session token or an [access key](/docs/guides/access-keys). Nodes with a
+policy server (OceanProtocolEnterprise ocean-node) need `2.0.0-beta.3`. See
+[Upgrading to 2.0.0-beta.4](/docs/migration#upgrading-to-200-beta4).
 
-| | Native SSI module | Policy server |
+| | Native SSI module | Policy server (`2.0.0-beta.3`) |
 | --- | --- | --- |
 | Node | pontusx-node (ocean-node with verifier-api2) | ocean-node with `POLICY_SERVER_URL` |
 | Announced as | `status.ssi` | `status.isPSConfigured` |
@@ -92,6 +95,10 @@ const nautilus = await Nautilus.create(signer, {
 const { url } = await nautilus.access({ assetDid: 'did:ope:1234abcd...' })
 ```
 
+Scripts, CI jobs and MCP servers have no Hanko session. They use an access key that an admin
+of the organisation issued, with
+[`WalletApi2CredentialProvider.fromEnv`](/docs/guides/access-keys).
+
 Publishing an asset for these nodes:
 
 ```ts twoslash
@@ -119,9 +126,14 @@ wallet shows and signs. `jwt_vc_json` credentials are not, unless the value sets
 
 ## Nodes with a policy server
 
-The rest of this guide covers nodes with a policy server.
+:::warning
+Policy-server nodes (OceanProtocolEnterprise ocean-node) need `2.0.0-beta.3`. 2.0.0-beta.4
+does not support them. See [Upgrading to 2.0.0-beta.4](/docs/migration#upgrading-to-200-beta4).
+:::
 
-## How the pieces fit
+This section covers nodes with a policy server, with `2.0.0-beta.3`.
+
+### How the pieces fit
 
 Four components are involved, and they form a deliberate loop so that the node observes
 every credential exchange:
@@ -148,7 +160,7 @@ What nautilus needs out of the exchange is one thing: a **policy-server session 
 node with a policy server, ocean-node checks it on every download and compute job of an asset
 that has `credentials`, whether the asset is gated by addresses or by an `SSIpolicy`.
 
-## Consuming a gated asset
+### Consuming a gated asset
 
 nautilus opens the policy-server session itself, inside `access`, `compute` and
 `freeCompute`. Nothing changes at the call site.
@@ -196,7 +208,7 @@ const { url } = await nautilus.access({ assetDid: 'did:ope:1234abcd...' })
 Without a provider, an asset that asks for a presentation is refused with a clear error
 before anything is signed or ordered.
 
-### What happens, in order
+#### What happens, in order
 
 ```mermaid
 sequenceDiagram
@@ -244,7 +256,7 @@ The session is always opened **before** anything is ordered. A policy you cannot
 costs you nothing, and a refusal is never cached: the next call asks again.
 :::
 
-### Handling a refusal
+#### Handling a refusal
 
 ```ts twoslash
 import { JsonRpcProvider, Wallet } from 'ethers'
@@ -275,7 +287,7 @@ policy server (400), a network error, a timeout or a 5xx.
 If the wallet holds nothing that matches, the provider's error carries the credentials you are
 *missing*, rather than just reporting no match.
 
-### What a rejection looks like
+#### What a rejection looks like
 
 When the verifier refuses a presentation, the refusal names the policies that failed, as the
 node reports them (the node relays the verifier's record, and for a download it is the
@@ -331,7 +343,7 @@ policy checked, an issuer, a status-list entry). Show `policyResults` to the use
 presented, and keep them out of shared or central logs, the same as the credential itself.
 :::
 
-### What the wallet trusts
+#### What the wallet trusts
 
 For a download, the presentation request comes from the node in the service's
 `serviceEndpoint`, which the publisher chose. So `WaltIdCredentialProvider` checks it before
@@ -347,7 +359,7 @@ the wallet sees it:
 - the wallet signer must be the consumer: a provider built with another signer refuses to
   present its credentials for a session bound to your address.
 
-### Choosing credentials and DIDs
+#### Choosing credentials and DIDs
 
 By default the provider is **headless**: it presents every matching credential and uses the
 wallet's first DID. That is what makes it usable from a script or CI with no interaction.
@@ -376,7 +388,7 @@ const credentials = new WaltIdCredentialProvider(bootstrap.getNodeClient(), {
 
 You can also pin a wallet and DID outright with `walletId` and `did`.
 
-### Sessions
+#### Sessions
 
 nautilus caches each verified session per (node, asset, service, consumer): the policy
 server binds a session id to `sha256(consumerAddress:documentId:serviceId)` and the node that
@@ -408,7 +420,7 @@ address stored with the token, whatever the request says. nautilus keys its cach
 address (`OceanNodeClient.policySessionAddress`).
 :::
 
-## Publishing a gated asset
+### Publishing a gated asset
 
 Declare which credentials you require, who must have issued them, and the checks they must
 pass. This is the set to start from: it works through nautilus, ocean-node, the policy server
@@ -503,7 +515,7 @@ out of `vp_policies` until the policy server forwards a definition that matches 
 credentials.
 :::
 
-### Known limitation: credentials of another type
+#### Known limitation: credentials of another type
 
 walt.id applies per-credential policies by the type of the presented credential, matched on
 the **last** entry of its `type` array against `request_credentials`. A presented credential
@@ -547,7 +559,39 @@ only) and a full service that also requires a credential. Two limits apply today
   `SSIpolicy` without `request_credentials`, and the policy server then refuses every service
   that needs no credential ("SSIpolicy was found, but failed to fetch request credentials").
 
-### Issuing from a real DID
+### Things to know about deployments
+
+**Credentials are checked by the policy server only on a node that has one.** Without a
+policy server (`POLICY_SERVER_URL` unset), ocean-node runs its own check of address and
+access lists. An `SSIpolicy` entry is a type it does not know: under the default
+`match_allow: 'all'` it denies everyone, and under `match_allow: 'any'` it is ignored when
+another entry matches, so the credentials it asks for are not checked. In a `deny` list it
+is ignored. Check how the node is configured before relying on an `SSIpolicy`.
+
+**Address lists are written as `{ address }`.** That is the form the enterprise market
+writes and reads; an edit leaves an address entry it does not change as stored.
+OceanProtocolEnterprise ocean-node and the policy server read bare strings and objects
+alike. Upstream ocean-node 4.2.0 without a policy server reads only bare strings, and fails
+a request on `{ address }` with an error.
+
+**An empty `POLICY_SERVER_URL` turns every check off.** With `POLICY_SERVER_URL=` (as
+OceanProtocolEnterprise ocean-node's `.env.node.example` ships it), ocean-node has no policy
+server to ask and grants every request; the enterprise build still reports
+`isPSConfigured: true`. nautilus sees the node answer `initiate` as one without a policy
+server, opens no session, and warns once.
+
+**On a node with a policy server, an asset needs an address allow list.** The policy server
+checks the consumer's address against the asset-level `allow` list before anything else, and
+refuses an address that is not on it. An asset with `credentials: {}`, or an allow list
+without an `address` entry, is refused to every consumer. `publish()` and `edit()` log a
+warning for such an asset when the node has a policy server. Add addresses with
+[`addCredentialAddresses`](/docs/api/assetbuilder/addCredentialAddresses).
+
+**The policy server checks consume time.** It checks `initiate`, `download` and
+`startCompute`; its publish-time actions (`newDDO`, `updateDDO`, `validateDDO`, `encrypt`,
+`decrypt`) allow every request.
+
+## Issuing from a real DID
 
 By default nautilus signs the DDO with your Ethereum key, using a non-standard
 `alg: 'ETH-EIP191'` header, and sets the issuer to your address. That works without any SSI
@@ -586,38 +630,6 @@ const nautilus = await Nautilus.create(signer, {
 })
 ```
 
-## Things to know about deployments
-
-**Credentials are checked by the policy server only on a node that has one.** Without a
-policy server (`POLICY_SERVER_URL` unset), ocean-node runs its own check of address and
-access lists. An `SSIpolicy` entry is a type it does not know: under the default
-`match_allow: 'all'` it denies everyone, and under `match_allow: 'any'` it is ignored when
-another entry matches, so the credentials it asks for are not checked. In a `deny` list it
-is ignored. Check how the node is configured before relying on an `SSIpolicy`.
-
-**Address lists are written as `{ address }`.** That is the form the enterprise market
-writes and reads; an edit leaves an address entry it does not change as stored.
-OceanProtocolEnterprise ocean-node and the policy server read bare strings and objects
-alike. Upstream ocean-node 4.2.0 without a policy server reads only bare strings, and fails
-a request on `{ address }` with an error.
-
-**An empty `POLICY_SERVER_URL` turns every check off.** With `POLICY_SERVER_URL=` (as
-OceanProtocolEnterprise ocean-node's `.env.node.example` ships it), ocean-node has no policy
-server to ask and grants every request; the enterprise build still reports
-`isPSConfigured: true`. nautilus sees the node answer `initiate` as one without a policy
-server, opens no session, and warns once.
-
-**On a node with a policy server, an asset needs an address allow list.** The policy server
-checks the consumer's address against the asset-level `allow` list before anything else, and
-refuses an address that is not on it. An asset with `credentials: {}`, or an allow list
-without an `address` entry, is refused to every consumer. `publish()` and `edit()` log a
-warning for such an asset when the node has a policy server. Add addresses with
-[`addCredentialAddresses`](/docs/api/assetbuilder/addCredentialAddresses).
-
-**The policy server checks consume time.** It checks `initiate`, `download` and
-`startCompute`; its publish-time actions (`newDDO`, `updateDDO`, `validateDDO`, `encrypt`,
-`decrypt`) allow every request.
-
 ## Swapping out walt.id
 
 The walt.id endpoints nautilus uses (`/wallet-api/*`, `/openid4vc/*`) are the **v1**
@@ -630,7 +642,9 @@ with the `wallet` option.
 
 ## Try it
 
-The [examples](/docs/examples) cover both halves of the exchange. Set `SSI_WALLET_API` in
+The [examples](/docs/examples) cover both halves of the exchange. They publish `SSIpolicy`
+gates with `addRequestCredentials`, which are for nodes with a policy server. Policy-server
+nodes (OceanProtocolEnterprise ocean-node) need `2.0.0-beta.3`. Set `SSI_WALLET_API` in
 `.env` first, and `SSI_TRUSTED_ISSUERS` (the issuer DIDs your gates accept) to publish a gate:
 
 ```sh

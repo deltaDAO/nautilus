@@ -18,6 +18,7 @@ import {
   ServiceTypes,
   type VcPolicy,
   type VpPolicy,
+  WalletApi2CredentialProvider,
   WaltIdCredentialProvider,
   WaltIdHttpWallet,
   WaltIdVcSigner,
@@ -185,6 +186,22 @@ export function createCredentialProvider(
     role?: Role
   } = {}
 ): CredentialProvider {
+  // Nodes with the native SSI module, from a script: present from wallet-api2 with an
+  // access key an organisation admin issued (PONTUSX_ACCESS_KEY or PONTUSX_ACCESS_KEY_FILE,
+  // and PONTUSX_WALLET_URL). The key must have a wallet for the signer's address.
+  if (
+    process.env.PONTUSX_ACCESS_KEY?.trim() ||
+    process.env.PONTUSX_ACCESS_KEY_FILE?.trim()
+  ) {
+    if (options.interactive)
+      throw new Error(
+        'This example does not implement interactive credential selection with PONTUSX_ACCESS_KEY. To choose credentials, pass onSelectCredentials to WalletApi2CredentialProvider.fromEnv().'
+      )
+    return WalletApi2CredentialProvider.fromEnv({
+      allowInsecureTransport: allowInsecureTransport()
+    })
+  }
+
   const { walletId, did } = walletEnv(options.role ?? 'publisher')
 
   return new WaltIdCredentialProvider(nautilus.getNodeClient(), {

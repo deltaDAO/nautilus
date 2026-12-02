@@ -98,7 +98,16 @@ export interface WaltIdCredentialProviderOptions {
  * - `wallet-setup`: no wallet session, wallet or DID, or the wallet is another account's;
  * - `request-invalid`: the presentation request or definition was refused before anything
  *   was presented (not an `openid4vp://` URL, an insecure or link-local URI, a credential
- *   type the asset does not ask for, no definition).
+ *   type the asset does not ask for, no definition);
+ * - `access-key`: a wallet-api2 access key could not get a token, or its token was refused
+ *   (`details.code`: wallet-api2's or the API gateway's code, e.g. `invalid_client`,
+ *   `key_revoked`, `key_expired`, `token_expired`, `ip_not_allowed`, or nautilus's own
+ *   `access_key_malformed`, `wrong_endpoint`, `gateway_unreachable`); `details.hint` says
+ *   who fixes it;
+ * - `out-of-scope`: the access key's scope does not allow this (`details.code`, e.g.
+ *   `credential_not_in_scope`, `verifier_unsigned_request`, `consumer_mismatch`,
+ *   `scope_not_enabled`): an organisation admin changes the key on the wallet UI's Access
+ *   keys page, or the developer uses the key's own address and wallet.
  */
 export type CredentialPresentationReason =
   | 'verifier-rejected'
@@ -107,6 +116,8 @@ export type CredentialPresentationReason =
   | 'none-selected'
   | 'wallet-setup'
   | 'request-invalid'
+  | 'access-key'
+  | 'out-of-scope'
 
 /**
  * Raised when the wallet could not answer the presentation request. `reason` says which step
@@ -127,6 +138,9 @@ export class CredentialPresentationError extends Error {
   /**
    * For `verifier-rejected` and `wallet-failed`: `{ errorMessage }`, the wallet's message,
    * redacted and bounded. For `no-matching-credential`: what the wallet reports missing.
+   * From wallet-api2 access keys (`access-key`, `out-of-scope`, and `wallet-failed` for
+   * e.g. `rate_limited` or `gateway_unreachable`): also `code`, and `hint`, `status` and
+   * `retryAfter` when known.
    */
   readonly details?: unknown
 

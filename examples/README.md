@@ -135,7 +135,7 @@ usage and requirements without connecting to anything. The groups are:
 | `edit:` | Metadata, descriptions, a service's name/description/timeout, files, endpoint and allowlist, prices, trusted algorithms. |
 | `access:` | Price checks, ordering, downloading, service selection, consumer parameters. |
 | `compute:` | Environments, free and paid jobs, status, logs, results, multi-dataset jobs. |
-| `ssi:` | **New in v2.** Credential-gated publishing and consuming with walt.id. |
+| `ssi:` | **New in v2.** Credential-gated publishing and consuming with walt.id. `ssi:publish-gated` and `ssi:round-trip` publish `SSIpolicy` gates for policy-server nodes (OceanProtocolEnterprise ocean-node), which need `2.0.0-beta.3`. With an access key (`PONTUSX_ACCESS_KEY`), `ssi:consume` presents through wallet-api2. |
 
 End-to-end scenarios chain several commands together:
 

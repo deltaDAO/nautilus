@@ -16,15 +16,19 @@ SSI module (pontusx-node). `Nautilus` holds one per instance, built from its `cr
 ```ts twoslash
 import {
   PolicySessionResolver,
-  WaltIdCredentialProvider
+  WalletApi2CredentialProvider
 } from '@deltadao/nautilus'
 import type { AssetV5, OceanNodeClient } from '@deltadao/nautilus'
 
 declare const node: OceanNodeClient
 declare const asset: AssetV5
+declare function hankoSessionToken(): Promise<string>
 // ---cut---
 const policySessions = new PolicySessionResolver({
-  credentials: new WaltIdCredentialProvider(node, { walletApi: 'https://wallet.example.org' })
+  credentials: new WalletApi2CredentialProvider({
+    walletApi: 'https://wallet-api.example.org',
+    token: hankoSessionToken
+  })
 })
 
 const session = await policySessions.resolve({ // [!code focus]
@@ -118,6 +122,8 @@ on the compute start (for one job), so every flow opens its own. `sessionStore`,
 `sessionTtlMs` and `persistPresentedSessions` apply to the policy-server flow only.
 
 ## Policy-server flow
+
+Policy-server nodes (OceanProtocolEnterprise ocean-node) need `2.0.0-beta.3`. See [Upgrading to 2.0.0-beta.4](/docs/migration#upgrading-to-200-beta4).
 
 1. Neither the asset nor the service has `credentials` (`{}` counts as having them): `null`.
 2. A cached session for (node, asset, service, consumer), opened less than `sessionTtlMs`

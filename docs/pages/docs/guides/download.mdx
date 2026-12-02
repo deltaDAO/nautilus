@@ -203,6 +203,10 @@ const nautilus = await Nautilus.create(signer, {
 const { url } = await nautilus.access({ assetDid: 'did:ope:1234abcd...' })
 ```
 
+A script, CI job or MCP server uses an access key instead of a session token, with
+`WalletApi2CredentialProvider.fromEnv()`. See
+[Use an access key in scripts, CI and MCP](/docs/guides/access-keys).
+
 For a service whose asset or service has an SSI entry, `access()` then runs, on the node in
 the service's `serviceEndpoint`:
 

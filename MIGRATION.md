@@ -6,6 +6,14 @@ Provider, and DDO v5 instead of v4.1.0.
 
 This is a call-by-call map. If something is not listed, it did not change.
 
+## Upgrading to 2.0.0-beta.4
+
+> [!WARNING]
+> 2.0.0-beta.4 breaks compatibility with
+> [OceanProtocolEnterprise ocean-node](https://github.com/OceanProtocolEnterprise/ocean-node)
+> and its SSI stack. Do not upgrade a project that consumes from or publishes to those nodes.
+> Pin `2.0.0-beta.3` instead (`npm install @deltadao/nautilus@2.0.0-beta.3`).
+
 ## ocean.js 10 and ddo-js 1.1
 
 nautilus now depends on `@oceanprotocol/lib` 10.1.0 and `@oceanprotocol/ddo-js` 1.1.0, and
@@ -59,6 +67,42 @@ credentials: new WalletApi2CredentialProvider({
   token: () => getHankoSessionToken() // the account's session token
 })
 ```
+
+### Replace a copied Hanko token with an access key
+
+A script, CI job or MCP server that presents with a Hanko session token copied from a browser
+(valid at most 12 hours) uses an access key instead. An admin of the organisation creates it on
+the wallet UI's Access keys page and opts in to the rights it needs (wallet, present,
+credentials):
+
+```ts
+// Before: a copied browser session
+credentials: new WalletApi2CredentialProvider({
+  walletApi: 'https://wallet-api.example.org',
+  token: process.env.HANKO_TOKEN
+})
+
+// After: reads PONTUSX_ACCESS_KEY and PONTUSX_WALLET_URL. nautilus renews the short-lived, DPoP-bound tokens.
+credentials: WalletApi2CredentialProvider.fromEnv()
+```
+
+The gateway is the wallet UI's URL plus `/api/gateway`, not the wallet-api2 URL. Remove the
+copied token from the pipeline's secrets. The docs guide "Use an access key in scripts, CI
+and MCP" covers setup, CI and MCP servers.
+
+To publish with a DID issuer over an access key, pass the chain signer that publishes to
+`WalletApi2VcSigner.withAccessKey({ signer, … })` or `fromEnv({ signer, … })`. It signs the DDO
+address proof that wallet-api2 requires, and its address must be the address of the key's
+wallet.
+
+`CredentialPresentationReason` gains `access-key` and `out-of-scope`. An exhaustive `switch`
+over it needs two more cases. The address sign-in (`withAddressSignIn`, `AddressSignIn`, the
+reasons `sign-in` and `not-permitted`) was never released and is gone; access keys replace it.
+
+The legacy walt.id v1 client now signs only a login nonce (`assertLegacyNonce`) and refuses
+anything else with `message_unexpected`. The remote MCP gateway (`pontusx-nautilus-mcp`) still
+logs in to legacy walt.id, so it must stay on `@deltadao/nautilus` `2.0.0-beta.3` until it moves
+to wallet-api2 with an access key.
 
 To publish for such a node, gate with `addSsiPolicyV2()` in place of `addRequestCredentials()`,
 `setVcPolicies()` and `setVpPolicies()`:

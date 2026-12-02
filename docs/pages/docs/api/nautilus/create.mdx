@@ -140,7 +140,8 @@ Answers the verifiable-presentation request of a service whose credentials ask f
   `SSIpolicyV2`, OpenID4VP 1.0), a
   [`WalletApi2CredentialProvider`](/docs/api/identity/WalletApi2CredentialProvider);
 - for a node with a policy server (`SSIpolicy`), a
-  [`WaltIdCredentialProvider`](/docs/api/identity/WaltIdCredentialProvider).
+  [`WaltIdCredentialProvider`](/docs/api/identity/WaltIdCredentialProvider). Policy-server
+  nodes (OceanProtocolEnterprise ocean-node) need `2.0.0-beta.3`.
 
 nautilus opens the session itself, so a service gated by addresses only needs no provider.
 Without one, a service that asks for a presentation is refused before anything is spent.
@@ -163,6 +164,9 @@ const nautilus = await Nautilus.create(signer, {
 })
 ```
 
+A script, CI job or MCP server passes `WalletApi2CredentialProvider.fromEnv()` instead, with an
+[access key](/docs/guides/access-keys).
+
 ```ts twoslash
 import { JsonRpcProvider, Wallet } from 'ethers'
 import { Nautilus, WaltIdCredentialProvider } from '@deltadao/nautilus'
@@ -170,7 +174,7 @@ const signer = new Wallet('0x1234', new JsonRpcProvider('https://rpc.dev.pontus-
 const config = { oceanNodeUri: 'https://node.example.org' }
 const bootstrap = await Nautilus.create(signer, { config })
 // ---cut---
-// a node with a policy server
+// a node with a policy server, with 2.0.0-beta.3
 const nautilus = await Nautilus.create(signer, {
   config,
   credentials: new WaltIdCredentialProvider(bootstrap.getNodeClient(), { // [!code focus]
@@ -222,7 +226,7 @@ are credentials: keep the store private.
 Sessions of a node with the native SSI module are never cached, here or in memory: the node
 consumes each one (one order for a download, one job for compute), so every call opens its
 own. `sessionStore`, `persistPresentedSessions` and `sessionTtlMs` apply to policy-server
-sessions only.
+sessions only. Policy-server nodes (OceanProtocolEnterprise ocean-node) need `2.0.0-beta.3`.
 
 ##### persistPresentedSessions
 

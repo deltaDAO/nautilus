@@ -261,7 +261,8 @@ and access lists itself.
 - **No session is reused.** The node consumes the sessions when it starts the job, so every
   `compute()` and `freeCompute()` call opens new ones, and nautilus caches none.
 
-On a node with a policy server, the same calls open policy-server sessions instead. See
+On a node with a policy server, the same calls open policy-server sessions instead.
+Policy-server nodes (OceanProtocolEnterprise ocean-node) need `2.0.0-beta.3`. See
 [Credential-gated assets](/docs/guides/identity#nodes-with-the-native-ssi-module) for the
 flow, the credential provider and how to read a refusal.
 

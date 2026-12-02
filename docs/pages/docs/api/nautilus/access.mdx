@@ -41,15 +41,7 @@ What happens in order:
    [consumer parameters](/docs/api/UserCustomParameters#validation). A `compute` service is
    refused with a pointer to [`compute()`](/docs/api/nautilus/compute) and
    [`freeCompute()`](/docs/api/nautilus/freeCompute).
-2. If the service's node has a policy server and the asset or service has `credentials`
-   (`{}` included), nautilus opens a policy-server session for this consumer (see
-   [credential-gated assets](/docs/guides/identity)). An asset gated by addresses only needs
-   no wallet; one whose `SSIpolicy` asks for credentials needs a
-   [credential provider](/docs/api/identity/CredentialProvider), and nautilus checks that the
-   verifier accepted the presentation. This happens **before** any spend, so a refusal
-   costs nothing.
-
-   On a node with the native SSI module instead (its status announces `ssi`, or the status
+2. On a node with the native SSI module (its status announces `ssi`, or the status
    cannot be read and the asset or service has an `SSIpolicyV2` entry), nautilus opens a
    session only when the asset or the service has an `SSIpolicyV2` or deprecated `SSIpolicy`
    entry in its `allow` list. For anything else the node checks addresses and access lists
@@ -60,6 +52,16 @@ What happens in order:
    ([`ssiStatusPolling`](/docs/api/nautilus/create#ssistatuspolling)). Only `verified`
    passes. The node consumes the session on the download, so nautilus caches none and every
    `access()` opens its own. See [nodes with the native SSI module](/docs/guides/identity#nodes-with-the-native-ssi-module).
+
+   On a node with a policy server, if the asset or service has `credentials`
+   (`{}` included), nautilus opens a policy-server session for this consumer (see
+   [credential-gated assets](/docs/guides/identity)). An asset gated by addresses only needs
+   no wallet; one whose `SSIpolicy` asks for credentials needs a
+   [credential provider](/docs/api/identity/CredentialProvider), and nautilus checks that the
+   verifier accepted the presentation. Policy-server nodes (OceanProtocolEnterprise
+   ocean-node) need `2.0.0-beta.3`.
+
+   Either way, nautilus opens the session **before** any spend, so a refusal costs nothing.
 3. The node is asked for provider fees and whether a previous order can be reused. A node
    with the native SSI module also gets the session here (`{ sessionId }` in the
    `policyServer` query parameter) and checks it before it quotes. Before
