@@ -1,0 +1,282 @@
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { WalletApi2CredentialReader } from '../../src/identity/WalletApi2CredentialReader.js'
+import {
+  ACCESS_KEY_SCOPES,
+  AccessKeyTokenSource
+} from '../../src/identity/waltid/accessKey.js'
+import { WaltIdWalletError } from '../../src/identity/waltid/client.js'
+import {
+  staticTokenSource,
+  WalletApi2HttpClient
+} from '../../src/identity/waltid/wallet2.js'
+import {
+  ACCESS_KEY,
+  ADDRESS,
+  GATEWAY,
+  type GatewayOptions,
+  json,
+  mockGateway,
+  OTHER_ADDRESS,
+  paths,
+  WALLET_URL
+} from '../mocks/apiGateway.js'
+
+/** A key that may read its credential list. */
+const READING: GatewayOptions = {
+  scope: { actions: ['read_credentials'], credentialIds: ['cred-1', 'cred-2'] }
+}
+
+function reader(
+  gateway: ReturnType<typeof mockGateway>,
+  extra: Record<string, unknown> = {}
+) {
+  return WalletApi2CredentialReader.withAccessKey({
+    gateway: GATEWAY,
+    accessKey: ACCESS_KEY,
+    fetchImpl: gateway.fetchImpl,
+    ...extra
+  })
+}
+
+async function refusal(promise: Promise<unknown>): Promise<WaltIdWalletError> {
+  const error = await promise.then(
+    () => undefined,
+    (e: unknown) => e
+  )
+  expect(error).toBeInstanceOf(WaltIdWalletError)
+  return error as WaltIdWalletError
+}
+
+describe('read_credentials scope', () => {
+  it('is a scope a token source can ask for', () => {
+    expect(ACCESS_KEY_SCOPES).toContain('read_credentials')
+    const source = new AccessKeyTokenSource({
+      gateway: GATEWAY,
+      accessKey: ACCESS_KEY,
+      scopes: ['read_credentials', 'present']
+    })
+    expect(source.scopes).toEqual(['present', 'read_credentials'])
+  })
+
+  it('still defaults to present', () => {
+    const source = new AccessKeyTokenSource({
+      gateway: GATEWAY,
+      accessKey: ACCESS_KEY
+    })
+    expect(source.scopes).toEqual(['present'])
+  })
+})
+
+describe('WalletApi2CredentialReader', () => {
+  it('lists the token wallet with its own read_credentials token', async () => {
+    const gateway = mockGateway(READING)
+    const list = await reader(gateway).listCredentials()
+
+    expect(list).toEqual([
+      {
+        id: 'cred-1',
+        format: 'jwt_vc_json',
+        issuer: 'did:web:issuer.test',
+        addedAt: '2026-11-01T10:00:00Z',
+        store: 'org'
+      },
+      {
+        id: 'cred-2',
+        format: 'jwt_vc_json',
+        issuer: 'did:web:issuer.test',
+        addedAt: '2026-11-01T10:00:00Z',
+        store: 'org'
+      }
+    ])
+    expect(gateway.tokenRequests).toHaveLength(1)
+    expect(gateway.tokenRequests[0].get('scope')).toBe('read_credentials')
+    expect(paths(gateway)).toEqual([
+      'auth/access-key/token',
+      'wallet/w-key/credentials'
+    ])
+    expect(gateway.problems).toEqual([])
+  })
+
+  it('sends a GET with a DPoP token and proof, no query and no body, and never the key', async () => {
+    const gateway = mockGateway(READING)
+    await reader(gateway).listCredentials()
+
+    const [url, init] = gateway.fetchImpl.mock.calls[1]
+    expect(String(url)).toBe(`${GATEWAY}/wallet/w-key/credentials`)
+    expect(init?.method).toBe('GET')
+    expect(init?.body).toBeUndefined()
+    expect(init?.redirect).toBe('error')
+    const headers = new Headers(init?.headers)
+    expect(headers.get('authorization')).toMatch(/^DPoP pxt_/)
+    expect(headers.get('dpop')).toBeTruthy()
+    const call = gateway.calls[1]
+    const sent: string[] = []
+    call.headers.forEach((value, name) => {
+      sent.push(`${name}: ${value}`)
+    })
+    expect(sent.join('\n')).not.toContain(ACCESS_KEY)
+    expect(call.body).not.toContain(ACCESS_KEY)
+  })
+
+  it('pins the wallet by address', async () => {
+    const gateway = mockGateway({
+      scope: {
+        ...READING.scope,
+        wallets: [
+          { walletId: 'w-other', address: OTHER_ADDRESS.toLowerCase() },
+          { walletId: 'w-key', address: ADDRESS.toLowerCase() }
+        ]
+      }
+    })
+    await reader(gateway, { address: ADDRESS }).listCredentials()
+
+    expect(gateway.tokenRequests[0].get('address')).toBe(ADDRESS)
+    expect(paths(gateway).at(-1)).toBe('wallet/w-key/credentials')
+  })
+
+  it('reads the key and wallet URL from the environment', async () => {
+    const gateway = mockGateway(READING)
+    const dir = mkdtempSync(join(tmpdir(), 'reader-'))
+    const file = join(dir, 'key')
+    writeFileSync(file, `${ACCESS_KEY}\n`)
+    const fromEnv = WalletApi2CredentialReader.fromEnv({
+      env: { PONTUSX_ACCESS_KEY_FILE: file, PONTUSX_WALLET_URL: WALLET_URL },
+      fetchImpl: gateway.fetchImpl
+    })
+
+    expect(fromEnv.tokenSource.scopes).toEqual(['read_credentials'])
+    expect(await fromEnv.listCredentials()).toHaveLength(2)
+  })
+
+  it('names the read right when the key does not allow it', async () => {
+    const gateway = mockGateway({ scope: { actions: ['present'] } })
+    const error = await refusal(reader(gateway).listCredentials())
+
+    expect(error.code).toBe('invalid_scope')
+    expect(error.hint).toMatch(/Read credential list/)
+    expect(paths(gateway)).toEqual(['auth/access-key/token'])
+  })
+
+  it('names the read right when the wallet refuses the scope', async () => {
+    const gateway = mockGateway({
+      ...READING,
+      handle: (call) =>
+        call.path === 'wallet/w-key/credentials'
+          ? json(403, {
+              error: 'scope_not_enabled',
+              message: 'refused: scope_not_enabled'
+            })
+          : undefined
+    })
+    const error = await refusal(reader(gateway).listCredentials())
+
+    expect(error.code).toBe('scope_not_enabled')
+    expect(error.status).toBe(403)
+    expect(error.hint).toMatch(/Read credential list/)
+  })
+
+  it('refuses a token source without read_credentials before any request', async () => {
+    const gateway = mockGateway(READING)
+    const tokenSource = new AccessKeyTokenSource({
+      gateway: GATEWAY,
+      accessKey: ACCESS_KEY,
+      fetchImpl: gateway.fetchImpl
+    })
+    const error = await refusal(
+      new WalletApi2CredentialReader({ tokenSource }).listCredentials()
+    )
+
+    expect(error.code).toBe('scope_not_enabled')
+    expect(gateway.calls).toEqual([])
+  })
+
+  it('keeps wallet refusals as they are', async () => {
+    const gateway = mockGateway({
+      ...READING,
+      handle: (call) =>
+        call.path === 'wallet/w-key/credentials'
+          ? json(403, {
+              error: 'wallet_not_in_scope',
+              message: 'refused: wallet_not_in_scope',
+              hint: 'Admin: add the wallet to the key.'
+            })
+          : undefined
+    })
+    const error = await refusal(reader(gateway).listCredentials())
+
+    expect(error.code).toBe('wallet_not_in_scope')
+    expect(error.hint).not.toMatch(/Read credential list/)
+  })
+
+  it('never shows the key or a token in a log line', async () => {
+    const gateway = mockGateway(READING)
+    const r = reader(gateway)
+    await r.listCredentials()
+
+    const shown = JSON.stringify(r.toJSON())
+    expect(shown).not.toContain(ACCESS_KEY)
+    expect(shown).not.toMatch(/pxt_/)
+  })
+
+  it('needs a wallet for a token source that names none', async () => {
+    const error = await refusal(
+      new WalletApi2CredentialReader({
+        tokenSource: staticTokenSource('session-jwt'),
+        walletApi: 'https://wallet-api.test.invalid'
+      }).listCredentials()
+    )
+    expect(error.code).toBe('invalid_request')
+  })
+})
+
+describe('WalletApi2HttpClient.listCredentials', () => {
+  const client = (answer: unknown) =>
+    new WalletApi2HttpClient({
+      apiUrl: 'https://wallet-api.test.invalid',
+      token: 'session-jwt',
+      fetchImpl: async () => json(200, answer)
+    })
+
+  it('keeps entries with a string id and format, and drops the rest', async () => {
+    const list = await client([
+      {
+        id: 'cred-1',
+        format: 'jwt_vc_json',
+        issuer: 'did:web:issuer.test',
+        subject: 'did:web:org.test',
+        label: 'LegalPerson',
+        addedAt: '2026-11-01T10:00:00Z',
+        store: 'wallet'
+      },
+      { id: 'cred-2', format: 'dc+sd-jwt', issuer: null, subject: null },
+      { id: 'no-format' },
+      { format: 'jwt_vc_json' },
+      { id: 7, format: 'jwt_vc_json' },
+      'cred-3',
+      null
+    ]).listCredentials('w-1')
+
+    expect(list).toEqual([
+      {
+        id: 'cred-1',
+        format: 'jwt_vc_json',
+        issuer: 'did:web:issuer.test',
+        subject: 'did:web:org.test',
+        label: 'LegalPerson',
+        addedAt: '2026-11-01T10:00:00Z',
+        store: 'wallet'
+      },
+      { id: 'cred-2', format: 'dc+sd-jwt' }
+    ])
+  })
+
+  it('refuses an answer that is not a list', async () => {
+    const error = await refusal(
+      client({ credentials: [] }).listCredentials('w-1')
+    )
+    expect(error.code).toBe('wrong_endpoint')
+  })
+})

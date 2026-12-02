@@ -282,6 +282,11 @@ export interface GatewayOptions {
   organization?: string
   /** The `resource` wallet-api2 expects. Default `GATEWAY`. */
   resource?: string
+  /**
+   * The answer of `GET wallet/{walletId}/credentials` (scope `read_credentials`). Default:
+   * one metadata entry per credential in the key's scope, without subject and label.
+   */
+  credentials?: unknown
 }
 
 /** The mock gateway: `fetchImpl` and what it saw. */
@@ -577,6 +582,23 @@ export function mockGateway(options: GatewayOptions = {}) {
             address: live.wallet.address
           }
         ])
+      if (/^wallet\/[^/]+\/credentials$/.test(path) && call.method === 'GET') {
+        if (!live.scopes.includes('read_credentials'))
+          return refusal('scope_not_enabled')
+        return json(
+          200,
+          options.credentials ??
+            scope.credentialIds.map((id) => ({
+              id,
+              format: 'jwt_vc_json',
+              issuer: 'did:web:issuer.test',
+              subject: null,
+              label: null,
+              addedAt: '2026-11-01T10:00:00Z',
+              store: 'org'
+            }))
+        )
+      }
       if (/-handle$/.test(path) && !live.scopes.includes('present'))
         return refusal('scope_not_enabled')
       if (path.endsWith('/preview-handle'))

@@ -4,7 +4,8 @@
  * wallet-api2, deltaDAO/pontusx-identity).
  *
  *   1. An organisation admin creates a key (`pxk_…`) on the wallet UI's Access keys page and
- *      picks its scope: wallets, actions (present, sign DDOs), credentials.
+ *      picks its scope: wallets, actions (present, read the credential list, sign DDOs),
+ *      credentials.
  *   2. `POST auth/access-key/token` at the wallet UI's API gateway exchanges the key for a
  *      short-lived access token (`pxt_…`, about 10 minutes), bound with DPoP (RFC 9449) to a
  *      P-256 key that this object makes in memory and never exports.
@@ -50,7 +51,11 @@ import {
 export type { DpopPublicJwk, DpopSigner } from './dpop.js'
 
 /** The actions a token can be asked for. */
-export const ACCESS_KEY_SCOPES = ['present', 'sign_ddo'] as const
+export const ACCESS_KEY_SCOPES = [
+  'present',
+  'sign_ddo',
+  'read_credentials'
+] as const
 export type AccessKeyScope = (typeof ACCESS_KEY_SCOPES)[number]
 
 /** The environment variable that holds the access key. */
@@ -249,7 +254,10 @@ export interface AccessKeyTokenSourceOptions {
    * the path or the file's contents.
    */
   accessKeyFile?: string
-  /** Defaults to `['present']`. `WalletApi2VcSigner.withAccessKey` asks for `['sign_ddo']`. */
+  /**
+   * Defaults to `['present']`. `WalletApi2VcSigner.withAccessKey` asks for `['sign_ddo']`,
+   * `WalletApi2CredentialReader.withAccessKey` for `['read_credentials']`.
+   */
   scopes?: AccessKeyScope[]
   /** The wallet to act from, for a key with several wallets. */
   walletId?: string

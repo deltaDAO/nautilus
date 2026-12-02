@@ -158,7 +158,7 @@ export interface AccessKeyAccount {
   walletId: string
   /** The wallet's address. */
   address: string
-  /** The scopes of this token: `present`, `sign_ddo`. */
+  /** The scopes of this token: `present`, `sign_ddo`, `read_credentials`. */
   scopes: string[]
   /** When the key expires (ISO 8601). */
   expiresAt: string
@@ -178,6 +178,27 @@ export interface AccessKeyAccount {
   unboundRequests: boolean
   /** The wallet key and DID to sign DDOs with, when `ddoSigning` is on. */
   signing?: { keyId: string; did: string }
+}
+
+/**
+ * One credential of the wallet's list (`GET /wallet/{walletId}/credentials`): metadata only,
+ * never the credential itself. With an access token (scope `read_credentials`) the list holds
+ * only the credentials in the key's scope, and wallet-api2 leaves out `subject` and `label`.
+ */
+export interface WalletApi2CredentialMetadata {
+  /** The wallet's id of the credential, as in `AccessKeyAccount.credentialIds`. */
+  id: string
+  /** For example `jwt_vc_json`, `dc+sd-jwt`, `mso_mdoc`. */
+  format: string
+  issuer?: string
+  /** Not sent for access tokens. */
+  subject?: string
+  /** Not sent for access tokens. */
+  label?: string
+  /** When the credential was added to the wallet (ISO 8601). */
+  addedAt?: string
+  /** The store that holds it: `org` (the organisation's) or `wallet` (the wallet's own). */
+  store?: string
 }
 
 /**
@@ -295,6 +316,31 @@ function stringArray(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((item): item is string => typeof item === 'string')
     : []
+}
+
+/** One entry of the credential list, or none when it lacks a string `id` or `format`. */
+function readCredentialMetadata(
+  entry: Record<string, unknown>
+): WalletApi2CredentialMetadata[] {
+  const id = str(entry.id, 512)
+  const format = str(entry.format, 100)
+  if (!id || !format) return []
+  const issuer = str(entry.issuer)
+  const subject = str(entry.subject)
+  const label = str(entry.label, 512)
+  const addedAt = str(entry.addedAt, 64)
+  const store = str(entry.store, 32)
+  return [
+    {
+      id,
+      format,
+      ...(issuer ? { issuer } : {}),
+      ...(subject ? { subject } : {}),
+      ...(label ? { label } : {}),
+      ...(addedAt ? { addedAt } : {}),
+      ...(store ? { store } : {})
+    }
+  ]
 }
 
 /** wallet-api2 over HTTP. */
@@ -451,6 +497,31 @@ export class WalletApi2HttpClient implements WalletApi2 {
       request,
       signal
     )
+  }
+
+  /**
+   * The wallet's credentials, as metadata (`GET /wallet/{walletId}/credentials`). With an
+   * access token this needs the scope `read_credentials` and lists only the credentials in
+   * the key's scope. Entries without a string `id` and `format` are left out.
+   */
+  async listCredentials(
+    walletId: string,
+    signal?: AbortSignal
+  ): Promise<WalletApi2CredentialMetadata[]> {
+    const data = await this.request(
+      `wallet/${this.segment(walletId, 'walletId')}/credentials`,
+      'GET',
+      undefined,
+      signal
+    )
+    if (!Array.isArray(data))
+      throw new WaltIdWalletError(
+        'credentials',
+        'the answer is not a credential list. Is walletApi the API gateway (<wallet URL>/api/gateway)?',
+        undefined,
+        { code: 'wrong_endpoint' }
+      )
+    return data.filter(isRecord).flatMap(readCredentialMetadata)
   }
 
   /**

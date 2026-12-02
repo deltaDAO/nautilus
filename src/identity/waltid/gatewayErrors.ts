@@ -208,7 +208,7 @@ export function defaultHint(code: string): string | undefined {
     case 'invalid_scope':
     case 'scope_not_enabled':
     case 'ddo_signing_disabled':
-      return 'Admin: allow the action (present, sign DDOs) on the key; developer: request only scopes the key has.'
+      return 'Admin: allow the action (present, read the credential list, sign DDOs) on the key; developer: request only scopes the key has.'
     case 'verifier_unsigned_request':
       return "Node operator: the node's verifier must sign its presentation requests (a signed request object, no redirect_uri: client id). wallet-api2 refuses unsigned requests for access keys."
     case 'verifier_url_not_allowed':
