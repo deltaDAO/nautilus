@@ -17,6 +17,7 @@ import {
   ADDRESS,
   GATEWAY,
   type GatewayOptions,
+  refusal as gatewayRefusal,
   json,
   mockGateway,
   OTHER_ADDRESS,
@@ -251,6 +252,61 @@ describe('WalletApi2CredentialReader', () => {
       }).listCredentials()
     )
     expect(error.code).toBe('invalid_request')
+  })
+})
+
+describe('WalletApi2CredentialReader: token lifetime', () => {
+  const LIST = 'wallet/w-key/credentials'
+  const tokenOf = (call: { headers: Headers }) =>
+    call.headers.get('authorization')?.replace(/^DPoP /, '')
+
+  it('renews an expired token once and lists with the new one', async () => {
+    for (const code of ['token_expired', 'token_invalid']) {
+      const gateway = mockGateway({
+        ...READING,
+        handle: (call, count) =>
+          call.path === LIST && count === 1 ? gatewayRefusal(code) : undefined
+      })
+      expect(await reader(gateway).listCredentials(), code).toHaveLength(2)
+
+      const lists = gateway.calls.filter((call) => call.path === LIST)
+      expect(lists, code).toHaveLength(2)
+      expect(tokenOf(lists[1])).not.toBe(tokenOf(lists[0]))
+      expect(gateway.tokenRequests, code).toHaveLength(2)
+      expect(
+        gateway.tokenRequests.map((request) => request.get('scope'))
+      ).toEqual(['read_credentials', 'read_credentials'])
+    }
+  })
+
+  it('gives up after one renewal, without the read-scope hint', async () => {
+    const gateway = mockGateway({
+      ...READING,
+      handle: (call) =>
+        call.path === LIST ? gatewayRefusal('token_expired') : undefined
+    })
+    const error = await refusal(reader(gateway).listCredentials())
+
+    expect(error.code).toBe('token_expired')
+    expect(error.status).toBe(401)
+    expect(error.hint ?? '').not.toMatch(/Read credential list/)
+    expect(paths(gateway).filter((path) => path === LIST)).toHaveLength(2)
+  })
+
+  it('revokes its token with revoke() and gets a new one for the next list', async () => {
+    const gateway = mockGateway(READING)
+    const r = reader(gateway)
+    await r.listCredentials()
+    const first = tokenOf(gateway.calls[1])
+
+    await r.tokenSource.revoke()
+    expect(gateway.revoked).toEqual([first])
+
+    await r.listCredentials()
+    const lists = gateway.calls.filter((call) => call.path === LIST)
+    expect(lists).toHaveLength(2)
+    expect(tokenOf(lists[1])).not.toBe(first)
+    expect(gateway.tokenRequests).toHaveLength(2)
   })
 })
 
