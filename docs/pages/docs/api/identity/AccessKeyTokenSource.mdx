@@ -40,7 +40,7 @@ const fromEnv = AccessKeyTokenSource.fromEnv()
 | `gateway` | `string` | The API gateway, `<wallet URL>/api/gateway` (`AccessKeyTokenSource.gatewayUrl(walletUrl)` builds it). Required. It must use `https://` and be written as a URL parser reads it. |
 | `accessKey` | `string` | The key, `pxk_…`. nautilus checks its form and CRC-32 offline. Give this or `accessKeyFile`. |
 | `accessKeyFile` | `string` | A file that holds the key (a mounted secret). nautilus reads and trims it at once. It reads the file again when the gateway refuses the key, so it picks up a rotated key. |
-| `scopes` | `('present' \| 'sign_ddo')[]` | Defaults to `['present']`. |
+| `scopes` | `('present' \| 'sign_ddo' \| 'read_credentials')[]` | Defaults to `['present']`. `WalletApi2VcSigner` asks for `sign_ddo`, `WalletApi2CredentialReader` for `read_credentials`. The key must allow each one, or the token request fails with `invalid_scope`. |
 | `walletId`, `address` | `string` | The wallet to act from, for a key with several wallets. The provider defaults `address` to the consumer. |
 | `organization` | `string` | The organisation the key must belong to. nautilus checks it on every token and in `check()`. |
 | `resource` | `string` | The RFC 8707 `resource`, which is wallet-api2's `ACCESS_KEYS_PUBLIC_URL`. Defaults to `gateway`. |

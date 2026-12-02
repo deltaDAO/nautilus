@@ -501,6 +501,10 @@ export const sidebar = {
               link: '/docs/api/identity/AccessKeyTokenSource'
             },
             {
+              text: 'WalletApi2CredentialReader',
+              link: '/docs/api/identity/WalletApi2CredentialReader'
+            },
+            {
               text: 'WaltIdCredentialProvider',
               link: '/docs/api/identity/WaltIdCredentialProvider'
             },

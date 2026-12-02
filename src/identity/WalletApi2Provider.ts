@@ -44,6 +44,7 @@ import { CredentialPresentationError } from './WaltIdProvider.js'
 import {
   AccessKeyTokenSource,
   type AccessKeyTokenSourceOptions,
+  processEnv,
   readAccessKeyEnv
 } from './waltid/accessKey.js'
 import { WaltIdWalletError } from './waltid/client.js'
@@ -238,15 +239,7 @@ export class WalletApi2CredentialProvider implements CredentialProvider {
     const { env, ...rest } = options
     return WalletApi2CredentialProvider.withAccessKey({
       ...rest,
-      ...readAccessKeyEnv(
-        env ??
-          (
-            globalThis as {
-              process?: { env?: Record<string, string | undefined> }
-            }
-          ).process?.env ??
-          {}
-      )
+      ...readAccessKeyEnv(env ?? processEnv())
     })
   }
 
