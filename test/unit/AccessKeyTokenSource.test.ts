@@ -464,6 +464,75 @@ describe('AccessKeyTokenSource: retry rules', () => {
     expect(getToken).toHaveBeenCalledTimes(2)
   })
 
+  it('token endpoint dpop_invalid (a wallet-api2 restart): one retry with a fresh proof', async () => {
+    const gateway = mockGateway({
+      handle: (call, count) =>
+        call.path === 'auth/access-key/token' && count === 1
+          ? oauthRefusal('dpop_invalid')
+          : undefined
+    })
+    const tokens = source(gateway)
+    const all = await Promise.all([tokens.getToken(), tokens.getToken()])
+    expect(all[0]).to.match(/^pxt_/)
+    expect(all[1]).to.equal(all[0])
+    const requests = gateway.calls.filter(
+      (c) => c.path === 'auth/access-key/token'
+    )
+    expect(requests).to.have.length(2)
+    const [first, second] = requests.map((c) =>
+      decodeJwt(c.headers.get('dpop') as string)
+    )
+    expect(second.jti).not.to.equal(first.jti)
+    expect(second.iat).to.be.at.least(first.iat as number)
+  })
+
+  it('token endpoint dpop_invalid twice: gives up, no third request, not remembered', async () => {
+    let refuse = true
+    const gateway = mockGateway({
+      handle: (call) =>
+        refuse && call.path === 'auth/access-key/token'
+          ? oauthRefusal('dpop_invalid')
+          : undefined
+    })
+    const tokens = source(gateway)
+    const error = await tokens.getToken().catch((e) => e)
+    expect(error.code).to.equal('dpop_invalid')
+    expect(error.status).to.equal(400)
+    expect(tokenCalls(gateway)).to.equal(2)
+    // Not a refusal of the key: the next call asks again at once
+    refuse = false
+    expect(await tokens.getToken()).to.match(/^pxt_/)
+    expect(tokenCalls(gateway)).to.equal(3)
+  })
+
+  it('revoke dpop_invalid: one retry with a fresh proof, never a third', async () => {
+    for (const refusals of [1, 5]) {
+      const gateway = mockGateway()
+      let left = refusals
+      let revokes = 0
+      const fetchImpl = (async (
+        input: string | URL | Request,
+        init?: RequestInit
+      ) => {
+        if (String(input).endsWith('/auth/access-key/revoke')) {
+          revokes++
+          if (left-- > 0) return oauthRefusal('dpop_invalid')
+        }
+        return gateway.fetchImpl(input, init)
+      }) as typeof fetch
+      const tokens = source(gateway, { fetchImpl })
+      const token = await tokens.getToken()
+      if (refusals === 1) {
+        await tokens.revoke()
+        expect(gateway.revoked).to.deep.equal([token])
+      } else
+        await expect(tokens.revoke()).rejects.toMatchObject({
+          code: 'dpop_invalid'
+        })
+      expect(revokes, String(refusals)).to.equal(2)
+    }
+  })
+
   it('never retries invalid_client or key_*, and does not send the key again', async () => {
     for (const code of [
       'invalid_client',

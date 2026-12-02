@@ -930,21 +930,39 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
     if (this.#unrevoked.length > MAX_UNREVOKED) this.#unrevoked.shift()
   }
 
+  /**
+   * Sends a request, and once more with a fresh DPoP proof (new `jti`, current `iat`) when
+   * the answer is `dpop_invalid`. wallet-api2 refuses a proof made before its last restart,
+   * so a request built just before a restart, or by a client whose clock runs a little behind,
+   * gets this once. A second `dpop_invalid` is the answer; it is never remembered as a
+   * refusal of the key.
+   */
+  private async withFreshProofOnce(
+    send: () => Promise<Awaited<ReturnType<typeof fetchText>>>
+  ): Promise<Awaited<ReturnType<typeof fetchText>>> {
+    const response = await send()
+    if (response.ok || gatewayRefusal(response.body)?.code !== 'dpop_invalid')
+      return response
+    return send()
+  }
+
   private async revokeToken(
     session: Session,
     signal?: AbortSignal
   ): Promise<void> {
     const url = `${this.gateway}/auth/access-key/revoke`
     const key = await this.dpopKey()
-    const response = await this.post(
-      'auth/access-key/revoke',
-      url,
-      new URLSearchParams({ token: session.token }),
-      {
-        Authorization: `DPoP ${session.token}`,
-        DPoP: await this.proof(key, 'POST', url, session.token)
-      },
-      signal
+    const response = await this.withFreshProofOnce(async () =>
+      this.post(
+        'auth/access-key/revoke',
+        url,
+        new URLSearchParams({ token: session.token }),
+        {
+          Authorization: `DPoP ${session.token}`,
+          DPoP: await this.proof(key, 'POST', url, session.token)
+        },
+        signal
+      )
     )
     if (!response.ok) throw this.refusal('auth/access-key/revoke', response)
   }
@@ -1031,9 +1049,11 @@ export class AccessKeyTokenSource implements WalletApi2TokenSource {
     if (this.#walletId !== undefined) form.set('wallet_id', this.#walletId)
     else if (address !== undefined) form.set('address', address)
 
-    const issued = await this.post('auth/access-key/token', url, form, {
-      DPoP: await this.proof(key, 'POST', url)
-    })
+    const issued = await this.withFreshProofOnce(async () =>
+      this.post('auth/access-key/token', url, form, {
+        DPoP: await this.proof(key, 'POST', url)
+      })
+    )
     if (!issued.ok) {
       const error = this.refusal('auth/access-key/token', issued)
       if (error.code === 'rate_limited') this.rateLimited(error)

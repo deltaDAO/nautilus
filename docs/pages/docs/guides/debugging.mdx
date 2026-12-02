@@ -158,6 +158,16 @@ the token source answers from memory. nautilus prints no access keys (`pxk_…`)
 (`pxt_…`) or DPoP proofs at any `NAUTILUS_DEBUG` level, also when a logged body escapes them
 (`pxk\u005f…`, `pxk%5F…`).
 
+### `dpop_invalid` after a wallet restart
+
+wallet-api2 refuses a DPoP proof whose `iat` is older than its last restart, so a proof can't
+be replayed across a restart. A proof that nautilus made just before the restart, or on a
+machine whose clock runs a little behind, gets `dpop_invalid`: 400 at the token endpoint, 401
+on wallet calls. nautilus sends such a request once more with a fresh proof, and that one
+passes. If `dpop_invalid` comes back a second time, nautilus stops and reports it. Then check
+that the machine's clock is synchronised (NTP), and that `PONTUSX_WALLET_URL` matches the
+wallet's public URL.
+
 ### Too many pending sessions
 
 The node allows a consumer only 5 pending SSI sessions. A session that is opened and never

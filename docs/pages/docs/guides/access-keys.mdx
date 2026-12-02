@@ -315,8 +315,9 @@ refusal of the key from memory, and uses a changed key at once. After an admin r
 or widened its scope, call `check()` to ask again without waiting.
 
 On a wallet call, nautilus renews a refused token (`token_invalid`, `token_expired`) once and
-repeats a call refused with `dpop_invalid` once with a fresh proof. It retries no other
-refusal. A refused presentation, for example `consumer_binding_required`, keeps the token, so
+repeats a call refused with `dpop_invalid` once with a fresh proof. The token request and
+revocation do the same for `dpop_invalid`, which wallet-api2 answers to a proof made before its
+last restart. It retries no other refusal. A refused presentation, for example `consumer_binding_required`, keeps the token, so
 the next call does not send the key.
 
 A token that the token source refuses after the gateway issued it (another organisation,
