@@ -29,6 +29,7 @@ import { compactVerify, type JWK } from 'jose'
 import {
   AccessKeyTokenSource,
   type AccessKeyTokenSourceOptions,
+  processEnv,
   readAccessKeyEnv
 } from '../identity/waltid/accessKey.js'
 import { WaltIdWalletError } from '../identity/waltid/client.js'
@@ -326,15 +327,7 @@ export class WalletApi2VcSigner implements DdoSigner {
     const { env, ...rest } = options
     return WalletApi2VcSigner.withAccessKey({
       ...rest,
-      ...readAccessKeyEnv(
-        env ??
-          (
-            globalThis as {
-              process?: { env?: Record<string, string | undefined> }
-            }
-          ).process?.env ??
-          {}
-      )
+      ...readAccessKeyEnv(env ?? processEnv())
     })
   }
 

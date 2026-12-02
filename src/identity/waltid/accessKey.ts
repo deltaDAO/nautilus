@@ -1366,7 +1366,8 @@ export function readAccessKeyEnv(env: Record<string, string | undefined>): {
     : { gateway, accessKey: accessKey as string }
 }
 
-function processEnv(): Record<string, string | undefined> {
+/** `process.env`, or `{}` where there is no `process`. @internal */
+export function processEnv(): Record<string, string | undefined> {
   return (
     (globalThis as { process?: { env?: Record<string, string | undefined> } })
       .process?.env ?? {}

@@ -11,6 +11,7 @@
 import {
   AccessKeyTokenSource,
   type AccessKeyTokenSourceOptions,
+  processEnv,
   readAccessKeyEnv
 } from './waltid/accessKey.js'
 import { WaltIdWalletError } from './waltid/client.js'
@@ -93,15 +94,7 @@ export class WalletApi2CredentialReader {
     const { env, ...rest } = options
     return WalletApi2CredentialReader.withAccessKey({
       ...rest,
-      ...readAccessKeyEnv(
-        env ??
-          (
-            globalThis as {
-              process?: { env?: Record<string, string | undefined> }
-            }
-          ).process?.env ??
-          {}
-      )
+      ...readAccessKeyEnv(env ?? processEnv())
     })
   }
 
