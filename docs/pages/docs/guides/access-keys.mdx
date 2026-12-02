@@ -26,6 +26,8 @@ no rights. The admin turns on each one, so tell them what your script needs.
   [Unbound presentation requests](#unbound-presentation-requests).
 - Sign DDOs, only if you publish with a DID issuer. Publishing as the organisation's did:web
   also needs "present as the organisation".
+- Read credential list, only if your script or MCP server shows which credentials the key holds.
+  The admin also adds the credentials, as for presenting.
 - An IP allowlist, if your runner has fixed egress IPs, and an expiry.
 
 The wallet UI shows the key once. Store it in your secret manager straight away. If you lose it,
@@ -140,6 +142,30 @@ order, over that entry's JCS. wallet-api2 accepts a proof only within 5 minutes 
 sign DDOs (`ddo_signing_disabled`), when the issuer is a did:web and "present as the
 organisation" is off (`did_web_holder_disabled`, also for the key's own default DID), and when
 `signer` is missing or is not the token's address (`signer_failed`).
+
+### Reading the credential list
+
+If the admin allowed **read credential list**, list the credentials in the key's scope:
+
+```ts twoslash
+import { WalletApi2CredentialReader } from '@deltadao/nautilus'
+// ---cut---
+const reader = WalletApi2CredentialReader.fromEnv()
+
+try {
+  for (const credential of await reader.listCredentials())
+    console.log(credential.id, credential.format, credential.issuer, credential.store)
+} finally {
+  await reader.tokenSource.revoke()
+}
+```
+
+The reader uses a token of its own with the scope `read_credentials`, so the presenting and
+signing tokens never carry it. The list holds metadata only: the credential's id (as in
+`check()`'s `credentialIds`), format, issuer, when it was added and the store (`org` or
+`wallet`). It never holds the credential, its claims, its subject or its label. A key without
+the right fails with `invalid_scope` at the token request, or `scope_not_enabled` at the list.
+See [`WalletApi2CredentialReader`](/docs/api/identity/WalletApi2CredentialReader).
 
 ## 4. In CI
 
@@ -264,8 +290,8 @@ An admin can also revoke or rotate the key on the Access keys page.
 
 A failed presentation is a `CredentialPresentationError`. With an access key, `details.code`
 says what failed, and `details.hint` says who fixes it. The details also carry `status` and
-`retryAfter` when they are known. The token source and `WalletApi2VcSigner` throw
-`WaltIdWalletError` with the same `code` and `hint`.
+`retryAfter` when they are known. The token source, `WalletApi2VcSigner` and
+`WalletApi2CredentialReader` throw `WaltIdWalletError` with the same `code` and `hint`.
 
 | `reason` | `code` | Cause | Who fixes it |
 | --- | --- | --- | --- |
@@ -286,7 +312,7 @@ says what failed, and `details.hint` says who fixes it. The details also carry `
 | `out-of-scope` | `verifier_url_not_allowed`, `response_mode_not_allowed` | The verifier's `request_uri` or did:web client id is not on a public https host, or it asks for a response mode other than `direct_post` | Node operator |
 | `out-of-scope` | `consumer_binding_required` | The request is not bound to a consumer address, and the key may not answer unbound requests | Admin allows unbound requests on the key, or the node operator adds `transaction_data` |
 | `out-of-scope` | `credential_not_in_scope` | A credential the asset asks for is not in the key's scope | Admin |
-| `out-of-scope` | `invalid_scope`, `scope_not_enabled`, `ddo_signing_disabled` | The key may not present, or may not sign DDOs | Admin |
+| `out-of-scope` | `invalid_scope`, `scope_not_enabled`, `ddo_signing_disabled` | The key may not present, may not read the credential list, or may not sign DDOs | Admin |
 | `out-of-scope` | `did_web_holder_disabled` | Presenting or signing as the organisation is off for the key | Admin |
 | `out-of-scope` | `presentation_budget_exhausted` | The key has used up its daily limit | Admin, or wait |
 | `out-of-scope` | `ddo_address_proof_invalid` | wallet-api2 refused the DDO address proof: the signer is not the token's address, or the proof does not match the DDO | Developer signs with the wallet's address, the same account that publishes |
