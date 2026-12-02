@@ -1,5 +1,182 @@
 # @deltadao/nautilus
 
+## 2.0.0-beta.4
+
+### Minor Changes
+
+- [#247](https://github.com/deltaDAO/nautilus/pull/247) [`7a1cd6a`](https://github.com/deltaDAO/nautilus/commit/7a1cd6ab8600fce27d398e56379ebe3b2fb6cbf6) Thanks [@Abrom8](https://github.com/Abrom8)! - Breaking: this release does not work with
+  [OceanProtocolEnterprise ocean-node](https://github.com/OceanProtocolEnterprise/ocean-node)
+  and its SSI stack. Projects that use those nodes stay on `2.0.0-beta.3`. See "Upgrading to
+  2.0.0-beta.4" in the migration guide.
+
+- [#240](https://github.com/deltaDAO/nautilus/pull/240) [`cabe26b`](https://github.com/deltaDAO/nautilus/commit/cabe26ba9291bf5895c2ccfc4595d30cff5b1dac) Thanks [@Abrom8](https://github.com/Abrom8)! - Update to `@oceanprotocol/lib` 10.1.0 and `@oceanprotocol/ddo-js` 1.1.0. The peer
+  dependency on ocean.js is now `^10.1.0`. ocean.js no longer nests its own older ddo-js.
+  
+  - **Escrow v1 and v2.** ocean.js 10's escrow ABI is Escrow v2 (`@oceanprotocol/contracts`
+    3.2.0), whose authorisation has an expiry. pontusx-node and its deployments use Escrow v1
+    (contracts 2.x), whose authorisation ocean.js 10 cannot decode and whose `authorize` it
+    encodes with one argument too many. `compute()` now detects the quoted escrow's
+    generation (ERC-165) and reads and writes it with its own ABI, so paid compute works
+    with both.
+  - **Expiring authorisations (v2).** An authorisation without expiry stays without one. An
+    expiring authorisation that would end before the job's lock (plus 120 seconds for the
+    orders and the start call) is moved out to that point. An expired one, which is how a
+    payer revokes, is refused with an `Error` before anything is sent, instead of being
+    re-enabled.
+  - **Escrow addresses.** ocean.js 10's address data names the redeployed v2 contracts on
+    every chain it ships escrows for. Without `config.escrow`, a node that still quotes its
+    old v1 escrow on such a chain is refused before anything is spent. Funds left in an old
+    escrow stay there.
+  - **`OceanNodeError.code`**, and `status` for calls through ocean.js: ocean.js 10's typed
+    provider errors carry the node's HTTP status and machine-readable code, e.g.
+    `MAINTENANCE_MODE`.
+  - **DDO types.** ddo-js 1.1 types `credentials` on `ServiceV5` and the v5
+    `credentialSubject` as an object (`{ allow, deny, match_allow, match_deny }`) instead of
+    an array.
+  - **Validation.** ddo-js 1.1 reports a DID that does not derive from `nftAddress` and
+    `chainId` itself. `validate()` reports it once, with nautilus's message naming the
+    expected DID.
+  
+  **Verified** with the unit suite and against the pontusx e2e stack (pontusx-node `f1724658`
+  with Escrow v1 on anvil): SSI access, publish and consume, dc+sd-jwt, and free and paid
+  Compute-to-Data.
+
+- [#239](https://github.com/deltaDAO/nautilus/pull/239) [`b1e7416`](https://github.com/deltaDAO/nautilus/commit/b1e7416a2b5b8409a38dbcc5c5d99d52904c64c2) Thanks [@Abrom8](https://github.com/Abrom8)! - Support nodes with the native SSI module (pontusx-node: ocean-node with walt.id
+  verifier-api2, OpenID4VP 1.0 and DCQL), which replaced the policy server, and walt.id's
+  wallet-api2 as the wallet.
+  
+  nautilus picks the flow from the node's status: a node that announces an `ssi` block gets the
+  native SSI flow; a node with a policy server keeps the policy-server flow unchanged.
+  
+  **Consuming**
+  
+  - **`ssiInitiate` / `ssiStatus`.** `access()`, `compute()` and `freeCompute()` open an SSI
+    session for every service whose asset or service has an `SSIpolicyV2` (or deprecated
+    `SSIpolicy`) entry, have the credential provider present the OpenID4VP request, and poll
+    `ssiStatus` until it is `verified`, all before the fee request and any order. A refusal is
+    a `PolicyDeniedError` with `source: 'ssi'`: 403 (address) or 422 (an SSI policy the node
+    cannot satisfy) from `ssiInitiate`, or a `failed`/`expired` session, with the node's results
+    in `policyResults` (`scope`: `vc`, `vp`, `gaiax`, `rego`, `binding`; `credential`: the DCQL
+    query id). A rego deny shows as the `vc` policy `dynamic`, which is how verifier-api2 runs
+    rego.
+  - **`initialize`** gets the session too (`policyServer` query parameter): the node checks it
+    before it quotes the fee. An asset without SSI entries needs no session: the node checks addresses
+    itself.
+  - **`policyServer` payloads.** A download sends `{ sessionId }`; a compute job sends
+    `{ sessionId, sessionIds: { <did>: <sessionId> } }`, one session per input with an SSI
+    requirement, the algorithm included. Native sessions are never cached: the node consumes
+    them (one order for a download, one job for compute).
+  - **`WalletApi2CredentialProvider`.** Presents from walt.id wallet-api2 with its handle-based
+    flow (`present/preview-handle`, then `submit-handle` or `reject-handle`), authenticated
+    with the account's session token (a Hanko session JWT on the pontusx platform). By default
+    it presents from the organisation wallet of the consumer's address and picks, for every
+    required credential combination, the first one the wallet holds. It checks the request
+    first and declines it (`reject-handle`) when the request or the `response_uri` is not on
+    the node's announced verifier host, when the wallet offers credentials for a DCQL query the
+    node did not ask for, or when `transaction_data` is not the node's asset-access item for
+    this consumer, asset and service. `onSelectCredentials` drives the choice from a UI.
+  - **`CredentialProvider.prepare()`** (optional) runs before `ssiInitiate`. A provider that can
+    already tell it cannot present (no wallet for the consumer's address, a rejected token)
+    throws there, and no node session is opened: one that is opened and never presented stays
+    pending until its window closes, and the node allows a consumer only 5 pending sessions.
+    `WalletApi2CredentialProvider` resolves the consumer's wallet in it.
+  - **`CredentialChallenge`** gains `protocol` (`'policy-server'` | `'oid4vp'`), `dcql`,
+    `expiresAt` and `verifierHost`. `WaltIdCredentialProvider` refuses an `oid4vp` challenge and
+    `WalletApi2CredentialProvider` a policy-server one, both as `request-invalid`.
+  - **`PolicySessionResolver.resolveSession()`** returns the session with its protocol;
+    `resolve()` returns `PolicyServerPayload | SsiSessionPayload`. New option
+    `ssiStatusPolling` (also on `Nautilus.create`): default 5 attempts, 2 s apart.
+  - New log events `identity.ssi.legacy_policy` (the node translated a deprecated `SSIpolicy`)
+    and `identity.ssi.verifier_unannounced` (the node does not announce its verifier host).
+  
+  **Publishing**
+  
+  - **`AssetBuilder.addSsiPolicyV2()` / `ServiceBuilder.addSsiPolicyV2()`** (and
+    `removeSsiPolicyV2()`) write an `SSIpolicyV2` value into `credentials.allow`. The value is
+    first checked against the node's rules (`validateSsiPolicyV2Value`: formats, the VC policy
+    allowlist without `regex` and `webhook`, holder binding, reserved Gaia-X query ids, no
+    Gaia-X with W3C queries, rego static checks). A value the node would refuse throws an
+    `SsiPolicyValidationError` before anything is published. `addRequestCredentials` (the
+    policy server's `SSIpolicy`) is deprecated for these nodes.
+  - **`Nautilus.validateRego(code, { policy, nodeUri })`** checks rego locally, then has the
+    node compile it in its verifier's OPA (`validateRego`, authorized publishers and admins
+    only). **`Nautilus.getSsiCapabilities(nodeUri?)`** reads a node's `status.ssi`.
+  - New publish preflight warnings: `publish.preflight.ssi_v2_unsupported`,
+    `ssi_disabled`, `ssi_legacy` and `gaiax_unsupported`.
+  
+  **Node client**
+  
+  - `OceanNodeClient.ssiInitiate()`, `ssiStatus()`, `validateRego()` and
+    `getSsiCapabilities()`. The commands are signed on their own
+    (`address + nonce + command`, or a node auth token), over HTTP only: a pre-computed
+    signature and a P2P node URI are refused before anything is sent.
+  
+  **Verified end to end** against the pontusx stack (pontusx-wallet-ui `deploy/e2e`: node
+  `f1724658`, walt.id `85e302a67`, Hanko test double): capabilities, `access()` with explicit and
+  headless credential choice, a rego deny, a wallet-setup refusal that opens no node session,
+  `validateRego`, a nautilus publish with `addSsiPolicyV2` consumed by nautilus, a Gaia-X L1 asset
+  (granted, and refused with an untrusted label), a `dc+sd-jwt` asset consumed with an SD-JWT VC, and
+  Compute-to-Data on a docker-in-docker environment: `freeCompute()` and paid `compute()` on an
+  SSI-gated dataset and algorithm (one session per input, job finished, result checked) and a rego
+  deny refused before any job.
+
+- [#247](https://github.com/deltaDAO/nautilus/pull/247) [`7a1cd6a`](https://github.com/deltaDAO/nautilus/commit/7a1cd6ab8600fce27d398e56379ebe3b2fb6cbf6) Thanks [@Abrom8](https://github.com/Abrom8)! - Scripts, CI jobs and MCP servers present credentials and sign DDOs with an access key that an
+  organisation admin issued in the wallet UI (walt.id wallet-api2). They no longer need a Hanko
+  session token copied from a browser.
+  
+  - `WalletApi2CredentialProvider.withAccessKey({ gateway, accessKey | accessKeyFile, walletId?, address?, organization?, actor?, … })`
+    and `WalletApi2CredentialProvider.fromEnv()` read `PONTUSX_ACCESS_KEY` or
+    `PONTUSX_ACCESS_KEY_FILE`, and `PONTUSX_WALLET_URL`. nautilus exchanges the key at
+    `<PONTUSX_WALLET_URL>/api/gateway` for short-lived, DPoP-bound access tokens. The key never
+    goes to a wallet route. By default nautilus asks for a token for the consumer's address.
+    `prepare()` fails before a node session opens when the key has no wallet for the consumer,
+    cannot present, has no credentials, or would present as the organisation's did:web without
+    that right. Each consumer address gets a token of its own, so concurrent orders for different
+    addresses never share one. A key may present to any verifier that signs its requests.
+  - `AccessKeyTokenSource` keeps the key in a private field, and printing it shows the key id
+    only. It checks the key's form and checksum offline (`parseAccessKey`). It makes one
+    non-extractable P-256 DPoP key per instance, or uses a `DpopSigner`. It accepts `https://`
+    only and sends requests with `redirect: 'error'`. It caches a token until 30 s before expiry
+    and shares one renewal between callers. It answers a refusal that another request would only
+    repeat from memory, so it does not send the key again: `invalid_client`, `key_revoked` and
+    `key_expired` for good, the key's state, the organisation switch, the IP allowlist,
+    `resource`, the scope and the wallet for 60 s or until `check()`. After a 429 it asks for no
+    token before `Retry-After` (seconds or an HTTP date) and a backoff have passed. It revokes a
+    token it refuses after issue, and retries a revocation that failed. It has `check()`,
+    `revoke()` for the token and `revokeKey()` for the key. A deployed server can mount the key as
+    a file. nautilus reads the file again after the gateway refuses the key, so a rotation needs
+    no restart. nautilus sends an optional `actor` as `X-Access-Key-Actor`, for the audit log,
+    and refuses a blank value, a value that contains `pxk_` or `pxt_`, or a JWT, before sending.
+    A failing external DPoP signer is `dpop_signer_failed`.
+  - `WalletApi2VcSigner.withAccessKey()` and `fromEnv()` sign DDOs with the key's wallet key, with
+    a separate `sign_ddo` token. The signing key id and DID come from `GET auth/account`. They
+    need `signer`, the chain signer that publishes. It signs the EIP-191 DDO address proof that
+    wallet-api2 requires (`addressProof`, and `additionalProofs` for `additionalDdos`;
+    `ddoAddressProofMessage()` builds its text, and `ddoProofPayloadSha256()` hashes the RFC 8785
+    canonical JSON it covers). `getIssuer()` fails before minting when the
+    signer is missing or is not the token's address (`signer_failed`), or when the issuer is a
+    did:web and the key may not act as the organisation (`did_web_holder_disabled`).
+    `DdoSigner.prepareDocument` lets a signer shape the DDO before nautilus validates and signs it.
+  - `CredentialPresentationReason` gains `'access-key'` and `'out-of-scope'`. An exhaustive
+    `switch` over the reason needs two more cases. With an access key, every error sets
+    `details.code` and `details.hint`, which names who fixes it. New codes cover signer, network
+    and gateway failures (`signer_failed`, `network_error`, `timeout`, `gateway_unreachable`). A
+    proxy's 429 without a coded body is `rate_limited`. `consumer_binding_required` (an unbound
+    presentation request) and `ddo_address_proof_invalid` are `out-of-scope`.
+    `AccessKeyAccount` has `unboundRequests`.
+  - `WaltIdWalletError` gains `code`, `hint` and `retryAfter`. `WalletApi2HttpClient` accepts a
+    `WalletApi2TokenSource` (`staticTokenSource()` for a fixed token), retries once after a 401
+    that a new token can fix (read by its code first, then by `WWW-Authenticate`), reads
+    `Retry-After` as seconds or an HTTP date, and validates `timeoutMs`.
+  - Logs mask access keys (`pxk_…`), access tokens (`pxt_…`), DPoP credentials and DPoP proofs
+    at every `NAUTILUS_DEBUG` level, also JSON- or percent-escaped.
+  - The legacy walt.id v1 client signs only a login nonce and refuses anything else with
+    `message_unexpected`. The remote MCP gateway (`pontusx-nautilus-mcp`) logs in to legacy
+    walt.id, so it must stay on `2.0.0-beta.3` until it moves to wallet-api2 with an access key.
+  - The address sign-in of the unreleased [#242](https://github.com/deltaDAO/nautilus/issues/242) is gone. Access keys replace it.
+  
+  See the guide "Use an access key in scripts, CI and MCP".
+
 ## 2.0.0-beta.3
 
 ### Minor Changes
