@@ -1,7 +1,7 @@
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { WalletApi2CredentialReader } from '../../src/identity/WalletApi2CredentialReader.js'
 import {
   ACCESS_KEY_SCOPES,
@@ -229,6 +229,87 @@ describe('WalletApi2CredentialReader', () => {
       }).listCredentials()
     )
     expect(error.code).toBe('invalid_request')
+  })
+})
+
+describe('WalletApi2CredentialReader: abort', () => {
+  /** A fetch that holds the calls to `path` until the request's signal aborts. */
+  function holding(gateway: ReturnType<typeof mockGateway>, path: string) {
+    let reached: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      reached = resolve
+    })
+    const fetchImpl = (async (
+      input: string | URL | Request,
+      init?: RequestInit
+    ) => {
+      if (!String(input).endsWith(`/${path}`))
+        return gateway.fetchImpl(input, init)
+      reached()
+      return new Promise<Response>((_, reject) => {
+        const signal = init?.signal
+        if (signal?.aborted) reject(signal.reason)
+        signal?.addEventListener('abort', () => reject(signal.reason))
+      })
+    }) as typeof fetch
+    return { fetchImpl, held }
+  }
+
+  it('sends nothing for a signal that is already aborted', async () => {
+    const gateway = mockGateway(READING)
+    const controller = new AbortController()
+    const reason = new Error('stop')
+    controller.abort(reason)
+
+    await expect(
+      reader(gateway).listCredentials(controller.signal)
+    ).rejects.toBe(reason)
+    expect(gateway.calls).toEqual([])
+  })
+
+  it('stops while the token is requested', async () => {
+    const gateway = mockGateway(READING)
+    const { fetchImpl, held } = holding(gateway, 'auth/access-key/token')
+    const controller = new AbortController()
+    const reason = new Error('stop')
+    const listing = reader(gateway, { fetchImpl }).listCredentials(
+      controller.signal
+    )
+    await held
+    controller.abort(reason)
+
+    await expect(listing).rejects.toBe(reason)
+    expect(paths(gateway)).not.toContain('wallet/w-key/credentials')
+  })
+
+  it('stops while the list is requested', async () => {
+    const gateway = mockGateway(READING)
+    const { fetchImpl, held } = holding(gateway, 'wallet/w-key/credentials')
+    const controller = new AbortController()
+    const reason = new Error('stop')
+    const listing = reader(gateway, { fetchImpl }).listCredentials(
+      controller.signal
+    )
+    await held
+    controller.abort(reason)
+
+    await expect(listing).rejects.toBe(reason)
+  })
+
+  it('does not pass the signal to a token source that takes none', async () => {
+    const tokenSource = {
+      walletId: 'w-1',
+      endpoint: 'https://wallet-api.test.invalid',
+      invalidate: () => undefined,
+      getToken: vi.fn(async () => 'session-jwt')
+    }
+    const controller = new AbortController()
+    await new WalletApi2CredentialReader({
+      tokenSource,
+      fetchImpl: async () => json(200, [])
+    }).listCredentials(controller.signal)
+
+    expect(tokenSource.getToken).not.toHaveBeenCalledWith(controller.signal)
   })
 })
 

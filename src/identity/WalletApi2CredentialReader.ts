@@ -156,6 +156,7 @@ export class WalletApi2CredentialReader {
   async listCredentials(
     signal?: AbortSignal
   ): Promise<WalletApi2CredentialMetadata[]> {
+    if (signal?.aborted) throw signal.reason
     const scopes = this.tokenSource.scopes
     if (scopes && !scopes.includes('read_credentials'))
       throw new WaltIdWalletError(
@@ -167,7 +168,11 @@ export class WalletApi2CredentialReader {
     try {
       let walletId = this.#walletId
       if (!walletId) {
-        await this.tokenSource.getToken()
+        // Only AccessKeyTokenSource takes a signal; WalletApi2TokenSource does not name one
+        if (this.tokenSource instanceof AccessKeyTokenSource)
+          await this.tokenSource.getToken(signal)
+        else await this.tokenSource.getToken()
+        if (signal?.aborted) throw signal.reason
         walletId = this.tokenSource.walletId
       }
       if (!walletId)
