@@ -24,6 +24,10 @@ import {
 const READ_SCOPE_HINT =
   'Admin: turn on "Read credential list" for the key (Wallet UI → Access keys). Developer: use WalletApi2CredentialReader.withAccessKey (it asks for the scope read_credentials).'
 
+/** The hint of a token source that does not ask for `read_credentials`. */
+const SCOPE_NOT_REQUESTED_HINT =
+  'Developer: use WalletApi2CredentialReader.withAccessKey, or pass an AccessKeyTokenSource whose scopes include read_credentials.'
+
 export interface WalletApi2CredentialReaderOptions {
   /**
    * The token source that authorizes the requests. Use an `AccessKeyTokenSource` with the
@@ -158,12 +162,14 @@ export class WalletApi2CredentialReader {
   ): Promise<WalletApi2CredentialMetadata[]> {
     if (signal?.aborted) throw signal.reason
     const scopes = this.tokenSource.scopes
+    // nautilus's own code: the token source never asked for the scope. The key's right is
+    // the gateway's to refuse (invalid_scope, scope_not_enabled).
     if (scopes && !scopes.includes('read_credentials'))
       throw new WaltIdWalletError(
         'credentials',
-        'Reading the credential list needs the scope read_credentials.',
+        'the token source does not ask for the scope read_credentials',
         undefined,
-        { code: 'scope_not_enabled', hint: READ_SCOPE_HINT }
+        { code: 'scope_not_requested', hint: SCOPE_NOT_REQUESTED_HINT }
       )
     try {
       let walletId = this.#walletId

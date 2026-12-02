@@ -189,7 +189,10 @@ describe('WalletApi2CredentialReader', () => {
       new WalletApi2CredentialReader({ tokenSource }).listCredentials()
     )
 
-    expect(error.code).toBe('scope_not_enabled')
+    expect(error.code).toBe('scope_not_requested')
+    expect(error.status).toBeUndefined()
+    expect(error.hint).toMatch(/withAccessKey/)
+    expect(error.hint).not.toMatch(/Admin/)
     expect(gateway.calls).toEqual([])
   })
 
