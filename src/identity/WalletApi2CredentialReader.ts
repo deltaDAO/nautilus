@@ -190,12 +190,18 @@ export class WalletApi2CredentialReader {
         )
       return await this.#client.listCredentials(walletId, signal)
     } catch (error) {
-      throw withReadScopeHint(error)
+      // The hint names the access key's right; another token has no such right
+      throw this.tokenSource instanceof AccessKeyTokenSource
+        ? withReadScopeHint(error)
+        : error
     }
   }
 }
 
-/** A refusal for a missing `read_credentials`, with the hint that names the right. */
+/**
+ * A refusal of an access token for a missing `read_credentials`, with the hint that names
+ * the key's right.
+ */
 function withReadScopeHint(error: unknown): unknown {
   if (
     !(error instanceof WaltIdWalletError) ||

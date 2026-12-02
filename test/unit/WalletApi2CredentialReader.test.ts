@@ -178,6 +178,25 @@ describe('WalletApi2CredentialReader', () => {
     expect(error.hint).toMatch(/Read credential list/)
   })
 
+  it('names the access key right only for an access key', async () => {
+    const error = await refusal(
+      new WalletApi2CredentialReader({
+        tokenSource: staticTokenSource('session-jwt'),
+        walletApi: 'https://wallet-api.test.invalid',
+        walletId: 'w-1',
+        fetchImpl: async () =>
+          json(403, {
+            error: 'scope_not_enabled',
+            message: 'refused: scope_not_enabled'
+          })
+      }).listCredentials()
+    )
+
+    expect(error.code).toBe('scope_not_enabled')
+    expect(error.status).toBe(403)
+    expect(error.hint ?? '').not.toMatch(/Read credential list/)
+  })
+
   it('refuses a token source without read_credentials before any request', async () => {
     const gateway = mockGateway(READING)
     const tokenSource = new AccessKeyTokenSource({
