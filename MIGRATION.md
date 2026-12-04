@@ -35,7 +35,9 @@ it. Price in an allowed token, or pass the plain `FixedPrice` as `fixedRateAddre
 is the one new default that can need a change on your side: OCEAN-priced assets on
 Ethereum mainnet and Optimism that take `fixedRateAddress` from the config are refused
 until you do one of the two.
-For the chain's own `FixedPriceEnterprise`, the collector comes from Ocean's address data.
+For the chain's own `FixedPriceEnterprise`, the collector comes from Ocean's address data,
+or from the exchange's `enterpriseFeeCollector()` when the data lists none. If neither names
+a collector, nautilus refuses the pricing.
 nautilus asks any other exchange, such as your own `FixedPriceEnterprise` deployment, for its
 `enterpriseFeeCollector()` and checks the token there. An exchange without that function,
 such as a plain `FixedPrice`, is not checked.

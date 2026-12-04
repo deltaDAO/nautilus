@@ -152,19 +152,6 @@ describe('base token allowlist of FixedPriceEnterprise', () => {
       /Could not read whether EnterpriseFeeCollector .* allows base token .*rpc down\. Nothing was sent\./
     )
   })
-
-  it('refuses when the address data lists no EnterpriseFeeCollector', async () => {
-    addressData.override = (actual) => ({
-      ...actual,
-      EnterpriseFeeCollector: undefined
-    })
-
-    await expectThrowsAsync(
-      () => check(fixed(OCEAN)),
-      /lists no EnterpriseFeeCollector.*Nothing was sent/
-    )
-    expect(vi.mocked(EnterpriseFeeCollectorContract)).not.toHaveBeenCalled()
-  })
 })
 
 describe('exchanges outside the address data', () => {
@@ -256,6 +243,55 @@ describe('exchanges outside the address data', () => {
     await checkWith(custom, opSepolia, fixed(WETH, CUSTOM_EXCHANGE))
 
     expect(vi.mocked(EnterpriseFeeCollectorContract)).not.toHaveBeenCalled()
+  })
+
+  describe('the chain’s FixedPriceEnterprise when the address data lists no EnterpriseFeeCollector', () => {
+    beforeEach(() => {
+      addressData.override = (actual) => ({
+        ...actual,
+        EnterpriseFeeCollector: undefined
+      })
+    })
+
+    it('checks the base token against the exchange’s own collector', async () => {
+      const custom = signerWith(CUSTOM_COLLECTOR)
+
+      await expectThrowsAsync(
+        () => checkWith(custom, { chainId: OP_SEPOLIA }, fixed(WETH)),
+        /does not allow/
+      )
+      expect(custom.call.mock.calls[0][0].to).to.equal(FIXED_PRICE_ENTERPRISE)
+      expect(
+        String(
+          vi.mocked(EnterpriseFeeCollectorContract).mock.calls[0][0]
+        ).toLowerCase()
+      ).to.equal(CUSTOM_COLLECTOR)
+    })
+
+    it('refuses when the exchange names no collector either', async () => {
+      await expectThrowsAsync(
+        () =>
+          checkWith(
+            signerWith(undefined),
+            { chainId: OP_SEPOLIA },
+            fixed(OCEAN)
+          ),
+        /neither Ocean's address data .* nor the exchange names an EnterpriseFeeCollector.*Nothing was sent/
+      )
+      expect(vi.mocked(EnterpriseFeeCollectorContract)).not.toHaveBeenCalled()
+    })
+
+    it('refuses when the exchange cannot be read', async () => {
+      await expectThrowsAsync(
+        () =>
+          checkWith(
+            signerWith(new Error('rpc down')),
+            { chainId: OP_SEPOLIA },
+            fixed(OCEAN)
+          ),
+        /Could not read whether exchange .*rpc down\. Nothing was sent\./
+      )
+    })
   })
 
   it('asks the chain’s own FixedPrice nothing', async () => {

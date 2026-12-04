@@ -329,9 +329,10 @@ export async function createPricingForDatatoken(params: {
  *
  * The exchange or dispenser must be one nautilus uses (see `isUsablePricingContract`).
  * On a `FixedPriceEnterprise` the base token must be one its `EnterpriseFeeCollector`
- * allows: for the chain's own, the collector comes from Ocean's address data; any other
- * exchange except the chain's `FixedPrice` is asked for its `enterpriseFeeCollector()`,
- * and one without it is not checked.
+ * allows. The collector comes from Ocean's address data for the chain's own
+ * `FixedPriceEnterprise`, else from the exchange's `enterpriseFeeCollector()`; the
+ * chain's `FixedPrice` is not asked. The chain's own is refused without a collector, any
+ * other exchange is then not checked.
  */
 export async function assertPricingUsable(params: {
   signer: Signer
@@ -393,16 +394,13 @@ export async function assertPricingUsable(params: {
     const fixedPrice = chain.fixedPrice
       ? `the chain's FixedPrice (${chain.fixedPrice})`
       : undefined
-    let collector: string | undefined
+    const chainEnterprise = sameAddress(
+      fre.fixedRateAddress,
+      chain.fixedPriceEnterprise
+    )
+    let collector = chainEnterprise ? chain.enterpriseFeeCollector : undefined
 
-    if (sameAddress(fre.fixedRateAddress, chain.fixedPriceEnterprise)) {
-      collector = chain.enterpriseFeeCollector
-
-      if (!collector)
-        throw new Error(
-          `Service ${name} is priced on FixedPriceEnterprise ${fre.fixedRateAddress}, but Ocean's address data lists no EnterpriseFeeCollector for chain ${chainConfig.chainId}, so base token ${token} cannot be checked. Nothing was sent. Use another fixedRateAddress${fixedPrice ? `, such as ${fixedPrice}` : ''}.`
-        )
-    } else {
+    if (!collector) {
       const exchangeKey = fre.fixedRateAddress.toLowerCase()
       let read = collectors.get(exchangeKey)
 
@@ -418,8 +416,14 @@ export async function assertPricingUsable(params: {
           `Could not read whether exchange ${fre.fixedRateAddress} of service ${name} is a FixedPriceEnterprise with a base-token allowlist: ${endSentence(errorMessage(error))} Nothing was sent.`
         )
       }
+    }
 
-      if (!collector) continue
+    if (!collector) {
+      if (!chainEnterprise) continue
+
+      throw new Error(
+        `Service ${name} is priced on FixedPriceEnterprise ${fre.fixedRateAddress}, but neither Ocean's address data for chain ${chainConfig.chainId} nor the exchange names an EnterpriseFeeCollector, so base token ${token} cannot be checked. Nothing was sent. Use another fixedRateAddress${fixedPrice ? `, such as ${fixedPrice}` : ''}.`
+      )
     }
 
     const key = `${collector}|${token}`.toLowerCase()
