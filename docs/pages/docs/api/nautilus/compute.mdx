@@ -95,7 +95,8 @@ What happens in order:
      contract it needs) throws, as does a `payer` other than the signer;
    - the wallet must hold what has to be deposited.
 5. nautilus reads which escrow generation the quoted contract is, with an ERC-165 check. If
-   that read fails for any reason other than a revert, it throws before anything is sent.
+   that read fails for any reason other than a revert without revert data, it throws before
+   anything is sent.
    Escrow is funded in exact amounts: nautilus approves the escrow contract for the
    shortfall only (what the job needs less what is already available in escrow), deposits
    it, and authorises the environment's account to lock the job's amount on top of its

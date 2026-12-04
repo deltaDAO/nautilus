@@ -135,7 +135,10 @@ What nautilus does, in order:
    what escrow lacks, and authorises the environment to lock the job's amount. It reads
    which escrow generation the contract is (ERC-165): Escrow v1, which pontusx-node uses,
    or Escrow v2, ocean.js 10's default. If that check fails for any reason other than a
-   revert, nautilus throws before anything is sent. On v2 an authorisation without expiry stays
+   revert without revert data, nautilus throws before anything is sent. On a v2
+   `EnterpriseEscrow` nautilus checks `isTokenAllowed` and `previewFee` first. A v1
+   `EnterpriseEscrow` has neither: it takes its OPC fee from the payout when the node claims
+   the lock. On v2 an authorisation without expiry stays
    without; an expiring one is moved out to the job's lock plus 120 seconds; an expired one
    (how a payer revokes) is refused, not re-enabled, before anything is sent.
 6. Orders each input as planned, reusing an existing order where the node says one is valid.

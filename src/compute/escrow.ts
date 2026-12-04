@@ -225,26 +225,36 @@ export function resolveEscrowPin(
     : primary
 }
 
+/** The last `ADDRESS_FILE` path that was read and parsed. */
+let parsedAddressFile: string | undefined
+
 /**
  * Whether ocean.js reads its address data from `ADDRESS_FILE`: outside a browser, when it
- * is set and holds JSON. Otherwise ocean.js uses the addresses it ships.
+ * is set and holds JSON. Otherwise ocean.js uses the addresses it ships. Without
+ * `process.getBuiltinModule` (Node before 22.3) the file cannot be checked, so a set
+ * `ADDRESS_FILE` counts as read. Only a successful read is kept, per path; a missing or
+ * invalid file is checked again on the next call, as ocean.js does.
  */
 function readsAddressFile(): boolean {
   if ((globalThis as { window?: unknown }).window !== undefined) return false
 
   const file = globalThis.process?.env?.ADDRESS_FILE
+  if (!file) return false
+  if (parsedAddressFile === file) return true
+
   const fs = globalThis.process?.getBuiltinModule?.('node:fs') as
     | typeof import('node:fs')
     | undefined
-
-  if (!file || !fs) return false
+  if (!fs) return true
 
   try {
     JSON.parse(fs.readFileSync(file, 'utf8'))
-    return true
   } catch {
     return false
   }
+
+  parsedAddressFile = file
+  return true
 }
 
 /** The escrow contracts `pin` accepts, the primary one first. */
@@ -513,8 +523,9 @@ function escrowAt(
 
 /**
  * The escrow contract's generation: 2 when it answers ERC-165 for Escrow v2's core
- * interface, 1 when it answers no or reverts (a v1 contract has no `supportsInterface`).
- * Any other failure throws, so an RPC error or an address without code is never read as v1.
+ * interface, 1 when it answers no or reverts without revert data (a v1 contract has no
+ * `supportsInterface` and no fallback). Any other failure throws, so an RPC error, a
+ * revert with error data, or an address without code is never read as v1.
  */
 export async function escrowVersion(
   signer: Signer,
@@ -535,13 +546,27 @@ export async function escrowVersion(
       ? 2
       : 1
   } catch (error) {
-    if ((error as { code?: unknown })?.code === 'CALL_EXCEPTION') return 1
+    if (isEmptyRevert(error)) return 1
 
     throw new Error(
       `Cannot tell which escrow contract generation ${address} is: ${(error as Error)?.message ?? error}. Nothing was spent.`,
       { cause: error }
     )
   }
+}
+
+/**
+ * An ethers `CALL_EXCEPTION` without revert data: `data` missing or `'0x'`. ethers sets the
+ * reason `require(false)` for `'0x'`; an `Error(string)`, a panic or a custom error always
+ * has data.
+ */
+function isEmptyRevert(error: unknown): boolean {
+  const { code, data } = (error ?? {}) as { code?: unknown; data?: unknown }
+
+  return (
+    code === 'CALL_EXCEPTION' &&
+    (data === undefined || data === null || data === '0x')
+  )
 }
 
 /** The latest block's timestamp, in seconds. */

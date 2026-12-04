@@ -63,7 +63,7 @@ import { expectThrowsAsync } from '../helpers.js'
 const escrow = {
   getUserFunds: vi.fn(),
   getAuthorizations: vi.fn(),
-  // ERC-165 probe for Escrow v2's core interface; false or a revert: a v1 contract
+  // ERC-165 probe for Escrow v2's core interface; false or a revert without data: v1
   supportsInterface: vi.fn(),
   isEscrowEnterprise: vi.fn(),
   isTokenAllowed: vi.fn(),
@@ -860,13 +860,20 @@ describe('compute() Escrow v1', () => {
 
   it.each([
     ['answers no', () => escrow.supportsInterface.mockResolvedValue(false)],
+    // As ethers 6.17 reports OP Sepolia's v1 contract 0xfa48…7B02 reverting the probe.
     [
-      'reverts',
+      'reverts without data',
       () =>
         escrow.supportsInterface.mockRejectedValue(
-          Object.assign(new Error('execution reverted'), {
-            code: 'CALL_EXCEPTION'
-          })
+          AbiCoder.getBuiltinCallException('call', {}, null)
+        )
+    ],
+    // An RPC that returns '0x': ethers adds the reason 'require(false)'.
+    [
+      'reverts with 0x',
+      () =>
+        escrow.supportsInterface.mockRejectedValue(
+          AbiCoder.getBuiltinCallException('call', {}, '0x')
         )
     ]
   ])(
@@ -937,6 +944,34 @@ describe('compute() Escrow v1', () => {
     expectNothingSent()
     expect(computeStart).not.toHaveBeenCalled()
   })
+
+  it.each([
+    [
+      'an Error(string)',
+      new Interface(['function Error(string)']).encodeFunctionData('Error', [
+        'paused'
+      ])
+    ],
+    ['a custom error', '0xdeadbeef']
+  ])(
+    'refuses when the probe reverts with %s, before anything is sent',
+    async (_name, data) => {
+      escrow.supportsInterface.mockRejectedValue(
+        AbiCoder.getBuiltinCallException('call', {}, data)
+      )
+
+      const { running, computeStart } = runOn(OP_SEPOLIA_V1_ESCROW, {
+        confirmEscrowPayment: () => true
+      })
+      await expectThrowsAsync(
+        () => running,
+        /Cannot tell which escrow contract generation .*Nothing was spent/
+      )
+      expect(escrowAbis().every((abi) => abi === undefined)).to.equal(true)
+      expectNothingSent()
+      expect(computeStart).not.toHaveBeenCalled()
+    }
+  )
 
   it.each([
     ['an attacker’s contract', ATTACKER],
@@ -1119,6 +1154,56 @@ describe('resolveEscrowPin()', () => {
       )
     } finally {
       rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('assumes ocean.js reads ADDRESS_FILE when Node cannot check it (before 22.3)', () => {
+    const getBuiltinModule = process.getBuiltinModule
+    Object.assign(process, { getBuiltinModule: undefined })
+    try {
+      process.env.ADDRESS_FILE = join(
+        tmpdir(),
+        'nautilus-unchecked-address-file.json'
+      )
+      expect(resolveEscrowPin(OP_SEPOLIA)).to.deep.equal({
+        address: OP_SEPOLIA_ENTERPRISE_ESCROW,
+        rule: 'enterprise-escrow'
+      })
+    } finally {
+      Object.assign(process, { getBuiltinModule })
+    }
+  })
+
+  it('keeps a parsed ADDRESS_FILE per path, and checks a missing one again', () => {
+    const getBuiltinModule = process.getBuiltinModule
+    const readFileSync = vi.fn((): string => {
+      throw new Error('ENOENT')
+    })
+    Object.assign(process, {
+      getBuiltinModule: (id: string) =>
+        id === 'node:fs' ? { readFileSync } : getBuiltinModule(id)
+    })
+    try {
+      process.env.ADDRESS_FILE = join(tmpdir(), 'nautilus-cached-1.json')
+      expect(resolveEscrowPin(OP_SEPOLIA).legacy).not.to.equal(undefined)
+      expect(resolveEscrowPin(OP_SEPOLIA).legacy).not.to.equal(undefined)
+      expect(readFileSync).toHaveBeenCalledTimes(2)
+
+      // The file appears: read once, then kept.
+      readFileSync.mockImplementation(() => '{}')
+      expect(resolveEscrowPin(OP_SEPOLIA).legacy).to.equal(undefined)
+      expect(resolveEscrowPin(OP_SEPOLIA).legacy).to.equal(undefined)
+      expect(readFileSync).toHaveBeenCalledTimes(3)
+
+      process.env.ADDRESS_FILE = join(tmpdir(), 'nautilus-cached-2.json')
+      resolveEscrowPin(OP_SEPOLIA)
+      expect(readFileSync).toHaveBeenCalledTimes(4)
+      expect(readFileSync.mock.calls[3]).to.deep.equal([
+        process.env.ADDRESS_FILE,
+        'utf8'
+      ])
+    } finally {
+      Object.assign(process, { getBuiltinModule })
     }
   })
 
