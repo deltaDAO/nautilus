@@ -40,6 +40,11 @@ serviceBuilder.setPricing({ // [!code focus]
 }) // [!code focus]
 ```
 
+`fixedRateAddress` is the contract the new exchange is created on.
+`nautilus.getOceanConfig().fixedRateExchangeAddress` is the chain's `FixedPriceEnterprise`
+where Ocean's address data lists one, else its plain `FixedPrice`. The two charge different
+protocol fees. See [an unsupported network](/docs/guides/config#an-unsupported-network).
+
 ## Returns
 
 - Type: [`ServiceBuilder`](/docs/api/ServiceBuilder)

@@ -29,6 +29,9 @@ of its own and reported separately in `publishMarketFee` — nautilus approves i
 dispenser-priced asset can legitimately have `total: '0'` and still cost you that fee.
 :::
 
+The quote comes from the exchange contract in `pricing.exchangeAddress`, else from
+`config.fixedRateExchangeAddress`. `opcFee` is that contract's protocol fee.
+
 ## Returns
 
 - Type: [`OrderPrice`](/docs/api/pricing/OrderPrice)

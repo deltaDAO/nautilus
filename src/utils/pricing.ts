@@ -16,7 +16,7 @@ import {
   ZERO_ADDRESS
 } from '@oceanprotocol/lib'
 import { Decimal } from 'decimal.js'
-import type { Signer } from 'ethers'
+import { getAddress, isAddress, type Signer } from 'ethers'
 import { getChainId } from './index.js'
 
 export type PricingSchema = 'fixed' | 'free' | 'none'
@@ -28,6 +28,16 @@ export interface PricingInfo {
   datatokenAddress: string
   /** The *active* fixed-rate exchange, when `schema` is `'fixed'`. */
   exchangeId?: string
+  /**
+   * The contract `exchangeId` lives on, from its `getFixedRates()` entry; the id is unknown
+   * on any other. When absent, `config.fixedRateExchangeAddress` is used.
+   */
+  exchangeAddress?: string
+  /**
+   * The dispenser the datatoken is registered on, when `schema` is `'free'`; on any other
+   * the order reverts. When absent, `config.dispenserAddress` is used.
+   */
+  dispenserAddress?: string
   baseTokenAddress?: string
   baseTokenDecimals?: number
   publishMarketFee: PublishingMarketFee
@@ -117,17 +127,21 @@ export async function getPricingInfo(
     ])
 
   if (fixedRates?.length) {
-    // Without the exchange contract the entries cannot be resolved at all. Report the
-    // scheme as read and let `order()` fail on the missing base token, which names the
-    // real problem — falling through to 'none' here would blame the datatoken instead.
-    if (!config?.fixedRateExchangeAddress)
+    // Without a config the entries are not resolved. Report the scheme as read and let
+    // `order()` fail on the missing base token, which names the real problem — falling
+    // through to 'none' here would blame the datatoken instead.
+    if (!config) {
+      const exchangeAddress = extractExchangeAddress(fixedRates[0])
+
       return {
         schema: 'fixed',
         templateId: Number(templateId),
         datatokenAddress,
         exchangeId: extractExchangeId(fixedRates[0]),
+        ...(exchangeAddress ? { exchangeAddress } : {}),
         publishMarketFee
       }
+    }
 
     const active = await findActiveExchange(signer, config, fixedRates)
 
@@ -140,19 +154,24 @@ export async function getPricingInfo(
         templateId: Number(templateId),
         datatokenAddress,
         exchangeId: active.exchangeId,
+        exchangeAddress: active.exchangeAddress,
         baseTokenAddress: active.exchange.baseToken,
         baseTokenDecimals: toDecimals(active.exchange.btDecimals),
         publishMarketFee
       }
   }
 
-  if (dispensers?.length)
+  if (dispensers?.length) {
+    const dispenserAddress = pickDispenser(dispensers, config)
+
     return {
       schema: 'free',
       templateId: Number(templateId),
       datatokenAddress,
+      ...(dispenserAddress ? { dispenserAddress } : {}),
       publishMarketFee
     }
+  }
 
   return {
     schema: 'none',
@@ -191,7 +210,7 @@ export async function getOrderPrice(
     }
 
   const exchange = new FixedRateExchange(
-    config.fixedRateExchangeAddress as string,
+    exchangeAddressOf(pricing, config),
     signer,
     config.chainId,
     config
@@ -229,35 +248,102 @@ export function hasReusableOrder(initialize: { validOrder?: string }): boolean {
   return Boolean(initialize?.validOrder)
 }
 
+/** `pricing.exchangeAddress`, else `config.fixedRateExchangeAddress`; throws when neither is set. */
+export function exchangeAddressOf(
+  pricing: PricingInfo,
+  config: Config
+): string {
+  const address = pricing.exchangeAddress || config.fixedRateExchangeAddress
+
+  if (!address)
+    throw new Error(
+      `Fixed-rate exchange ${pricing.exchangeId} of datatoken ${pricing.datatokenAddress} has no contract address: the datatoken did not name one, and the chain config has no fixedRateExchangeAddress, so it cannot be priced or ordered.`
+    )
+
+  return address
+}
+
+/** `pricing.dispenserAddress`, else `config.dispenserAddress`; throws when neither is set. */
+export function dispenserAddressOf(
+  pricing: PricingInfo,
+  config: Config
+): string {
+  const address = pricing.dispenserAddress || config.dispenserAddress
+
+  if (!address)
+    throw new Error(
+      `Datatoken ${pricing.datatokenAddress} names no dispenser contract, and the chain config has no dispenserAddress, so it cannot be ordered.`
+    )
+
+  return address
+}
+
+/** The config's dispenser if the datatoken is registered on it, else the first listed one. */
+function pickDispenser(rows: unknown[], config?: Config): string | undefined {
+  const addresses = rows
+    .filter((row): row is string => typeof row === 'string' && isAddress(row))
+    .map((row) => getAddress(row))
+
+  const configured = config?.dispenserAddress
+  const preferred =
+    configured && isAddress(configured)
+      ? addresses.find(
+          (address) => address.toLowerCase() === configured.toLowerCase()
+        )
+      : undefined
+
+  return preferred ?? addresses[0]
+}
+
 /**
- * The first *active* exchange on the datatoken.
+ * The first *active* exchange on the datatoken, and the contract it lives on.
  *
  * `getFixedRates()` is a history, not a shortlist: deactivating an exchange leaves it
  * listed on the datatoken, so entry zero is regularly a dead one.
+ *
+ * Each id is read on its entry's own `contractAddress` (`FixedPrice` or
+ * `FixedPriceEnterprise`), else on `config.fixedRateExchangeAddress`.
  */
 async function findActiveExchange(
   signer: Signer,
   config: Config,
   rows: unknown[]
-): Promise<{ exchangeId: string; exchange: FixedPriceExchange } | undefined> {
-  const contract = new FixedRateExchange(
-    config.fixedRateExchangeAddress as string,
-    signer,
-    config.chainId,
-    config
-  )
+): Promise<
+  | {
+      exchangeId: string
+      exchangeAddress: string
+      exchange: FixedPriceExchange
+    }
+  | undefined
+> {
+  const contracts = new Map<string, FixedRateExchange>()
+  const contractAt = (address: string) => {
+    const key = address.toLowerCase()
+    let contract = contracts.get(key)
+
+    if (!contract) {
+      contract = new FixedRateExchange(address, signer, config.chainId, config)
+      contracts.set(key, contract)
+    }
+
+    return contract
+  }
 
   for (const row of rows) {
     const exchangeId = extractExchangeId(row)
     if (!exchangeId) continue
 
+    const exchangeAddress =
+      extractExchangeAddress(row) || config.fixedRateExchangeAddress
+    if (!exchangeAddress) continue
+
     // One unreadable row must not hide the others: an id this contract does not know
     // throws rather than answering.
-    const exchange = await contract
+    const exchange = await contractAt(exchangeAddress)
       .getExchange(exchangeId)
       .catch(() => undefined)
 
-    if (exchange?.active) return { exchangeId, exchange }
+    if (exchange?.active) return { exchangeId, exchangeAddress, exchange }
   }
 
   return undefined
@@ -336,6 +422,20 @@ function extractExchangeId(row: unknown): string | undefined {
       const value = record[key]
       if (typeof value === 'string' && value) return value
     }
+  }
+
+  return undefined
+}
+
+/** A `getFixedRates()` row's `contractAddress` (named or first tuple element), checksummed. */
+function extractExchangeAddress(row: unknown): string | undefined {
+  if (!row || typeof row !== 'object') return undefined
+
+  const record = row as Record<string, unknown>
+
+  for (const key of ['contractAddress', '0']) {
+    const value = record[key]
+    if (typeof value === 'string' && isAddress(value)) return getAddress(value)
   }
 
   return undefined

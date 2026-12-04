@@ -62,6 +62,12 @@ nautilus v2 requires ethers v6. A v5 `Signer` is not structurally compatible.
 Overrides merged over `ConfigHelper`'s defaults. `chainId`, if you pass it, must be the
 chain the signer's provider is on.
 
+`fixedRateExchangeAddress` defaults to the chain's `FixedPriceEnterprise` where Ocean's
+address data lists one, else to `ConfigHelper`'s plain `FixedPrice`. Spreading
+`ConfigHelper`'s config into `config` sets the plain `FixedPrice` instead. nautilus always
+uses an existing exchange on the contract its datatoken lists. See
+[an unsupported network](/docs/guides/config#an-unsupported-network).
+
 `config.escrow`, when you pass it, is the only escrow contract paid
 [`compute`](/docs/api/nautilus/compute#escrow-contract) funds. Leave it out to fund the
 chain's **`EnterpriseEscrow`** from Ocean's address data (its `Escrow` where the data lists

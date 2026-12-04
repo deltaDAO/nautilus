@@ -245,6 +245,18 @@ ocean.js's `ConfigHelper` ships defaults for a set of chains, among them
 `nautilus.getOceanConfig()` to see what you got. On a chain it does not know, supply the
 addresses yourself.
 
+`fixedRateExchangeAddress` defaults to the chain's `FixedPriceEnterprise` from Ocean's
+address data. Ocean Enterprise markets, the deltaDAO market among them, publish on that
+contract. On a chain whose data lists none, such as Pontus-X devnet, the default is
+`ConfigHelper`'s plain `FixedPrice`. `getOceanConfig(chainId)` applies the same default, and a
+`fixedRateExchangeAddress` you pass wins.
+
+The setting decides only where new fixed-rate pricing goes, and only when you pass it as the
+pricing's `fixedRateAddress`. nautilus prices, orders and reprices an existing exchange on the
+contract its datatoken lists. `FixedPriceEnterprise` charges the protocol fee that its
+`EnterpriseFeeCollector` sets per base token. On OP Sepolia with devEURAU that is 1.9%,
+against 0.2% on `FixedPrice`.
+
 `Nautilus.create` validates `nftFactoryAddress`, `fixedRateExchangeAddress` and
 `dispenserAddress` up front, so a missing one fails immediately with a message naming it —
 rather than halfway through a publish.

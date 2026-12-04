@@ -21,6 +21,8 @@ const BASE_TOKEN = '0x4444444444444444444444444444444444444444'
 const COLLECTOR = '0x5555555555555555555555555555555555555555'
 const ZERO = '0x0000000000000000000000000000000000000000'
 const DATATOKEN = '0x6666666666666666666666666666666666666666'
+/** An exchange contract other than the config's. */
+const ENTERPRISE_EXCHANGE = '0x7777777777777777777777777777777777777777'
 
 const reads = vi.hoisted(() => ({
   exchange: {} as Record<string, unknown>,
@@ -78,6 +80,7 @@ const fixed: PricingConfigWithoutOwner = { type: 'fixed', freCreationParams }
 const exchange: ExistingPricing = {
   schema: 'fixed',
   exchangeId: '0x01',
+  exchangeAddress: OTHER,
   exchangeOwner: OWNER,
   baseToken: BASE_TOKEN,
   fixedRate: '10.0',
@@ -91,6 +94,7 @@ const exchange: ExistingPricing = {
 /** The dispenser `publish()` creates for `{ type: 'free' }`. */
 const dispenser: ExistingPricing = {
   schema: 'free',
+  dispenserAddress: FACTORY,
   active: true,
   owner: OWNER,
   maxTokens: '1.0',
@@ -108,7 +112,9 @@ const compare = (
     pricing,
     existing,
     owner: OWNER,
-    nftFactoryAddress: FACTORY
+    nftFactoryAddress: FACTORY,
+    // The dispenser fixture is on FACTORY, standing in for the config's dispenser.
+    dispenserAddress: FACTORY
   })
 
 describe('pricingMismatches', () => {
@@ -227,6 +233,42 @@ describe('pricingMismatches', () => {
     expect(compare(undefined, exchange)).to.deep.equal([])
   })
 
+  it('names an exchange on another contract than the service asks for', () => {
+    expect(
+      compare(fixed, { ...exchange, exchangeAddress: ENTERPRISE_EXCHANGE })
+    ).to.deep.equal([
+      `the exchange contract is ${ENTERPRISE_EXCHANGE}, the service wants ${OTHER}`
+    ])
+  })
+
+  it('compares the exchange contract regardless of address case', () => {
+    expect(
+      compare(fixed, { ...exchange, exchangeAddress: OTHER.toLowerCase() })
+    ).to.deep.equal([])
+  })
+
+  it("names a dispenser on another contract than the config's", () => {
+    expect(
+      compare(
+        { type: 'free' },
+        { ...dispenser, dispenserAddress: ENTERPRISE_EXCHANGE }
+      )
+    ).to.deep.equal([
+      `the dispenser contract is ${ENTERPRISE_EXCHANGE}, the chain config's dispenserAddress is ${FACTORY}`
+    ])
+  })
+
+  it('skips the dispenser contract when no config dispenser is given', () => {
+    expect(
+      pricingMismatches({
+        pricing: { type: 'free' },
+        existing: { ...dispenser, dispenserAddress: ENTERPRISE_EXCHANGE },
+        owner: OWNER,
+        nftFactoryAddress: FACTORY
+      })
+    ).to.deep.equal([])
+  })
+
   it('refuses a fixed service without freCreationParams', () => {
     expect(compare({ type: 'fixed' }, exchange)).to.deep.equal([
       "the service's fixed pricing has no freCreationParams"
@@ -242,7 +284,7 @@ describe('readExistingPricing', () => {
   } as never
   const signer = new Wallet(`0x${'01'.repeat(32)}`)
 
-  it('reads a fixed-rate exchange, its fees and the payment collector', async () => {
+  it('reads a fixed-rate exchange, its fees and the payment collector (config address as fallback)', async () => {
     reads.addresses = []
     reads.exchange = {
       exchangeOwner: OWNER,
@@ -264,7 +306,36 @@ describe('readExistingPricing', () => {
     expect(reads.addresses).to.deep.equal([OTHER])
   })
 
-  it('reads the dispenser at the configured address', async () => {
+  it("reads the exchange on its own contract, not the config's", async () => {
+    reads.addresses = []
+    reads.exchange = {
+      exchangeOwner: OWNER,
+      baseToken: BASE_TOKEN,
+      fixedRate: '10.0',
+      allowedSwapper: ZERO,
+      withMint: true
+    }
+    reads.fees = { marketFee: '0.01', marketFeeCollector: COLLECTOR }
+
+    const existing = await readExistingPricing({
+      signer,
+      chainConfig: config,
+      datatokenAddress: DATATOKEN,
+      info: {
+        schema: 'fixed',
+        exchangeId: '0x01',
+        exchangeAddress: ENTERPRISE_EXCHANGE
+      } as never
+    })
+
+    expect(existing).to.deep.equal({
+      ...exchange,
+      exchangeAddress: ENTERPRISE_EXCHANGE
+    })
+    expect(reads.addresses).to.deep.equal([ENTERPRISE_EXCHANGE])
+  })
+
+  it('reads the dispenser at the configured address (fallback)', async () => {
     reads.addresses = []
     reads.dispenser = {
       active: true,
@@ -284,6 +355,31 @@ describe('readExistingPricing', () => {
 
     expect(existing).to.deep.equal(dispenser)
     expect(reads.addresses).to.deep.equal([FACTORY])
+  })
+
+  it("reads the dispenser the datatoken is registered on, not the config's", async () => {
+    reads.addresses = []
+    reads.dispenser = {
+      active: true,
+      owner: OWNER,
+      maxTokens: '1.0',
+      maxBalance: '100000000.0',
+      allowedSwapper: ZERO,
+      isMinter: true
+    }
+
+    const existing = await readExistingPricing({
+      signer,
+      chainConfig: config,
+      datatokenAddress: DATATOKEN,
+      info: { schema: 'free', dispenserAddress: ENTERPRISE_EXCHANGE } as never
+    })
+
+    expect(existing).to.deep.equal({
+      ...dispenser,
+      dispenserAddress: ENTERPRISE_EXCHANGE
+    })
+    expect(reads.addresses).to.deep.equal([ENTERPRISE_EXCHANGE])
   })
 
   it('refuses a datatoken without pricing, or an exchange without an id', async () => {

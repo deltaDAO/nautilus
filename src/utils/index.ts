@@ -1,12 +1,48 @@
-import { type Config, ConfigHelper, Datatoken } from '@oceanprotocol/lib'
-import type { Signer } from 'ethers'
+import {
+  type Config,
+  ConfigHelper,
+  Datatoken,
+  getOceanArtifactsAddressesByChainId
+} from '@oceanprotocol/lib'
+import { isAddress, type Signer } from 'ethers'
 
-/** Ocean's default config for a chain, or `null` if it ships none. */
+/**
+ * Ocean's default config for a chain, or `null` if it ships none, with the chain's
+ * `FixedPriceEnterprise` (used by Ocean Enterprise markets) as `fixedRateExchangeAddress`
+ * where listed; `ConfigHelper` only knows the plain `FixedPrice`.
+ */
 export function getOceanConfig(
   chainId: number,
   infuraProjectId?: string
 ): Config | null {
-  return new ConfigHelper().getConfig(chainId, infuraProjectId) || null
+  const config = new ConfigHelper().getConfig(chainId, infuraProjectId)
+
+  if (!config) return null
+
+  const enterprise = enterpriseFixedRateExchangeAddress(chainId)
+
+  return enterprise
+    ? { ...config, fixedRateExchangeAddress: enterprise }
+    : config
+}
+
+/** The chain's `FixedPriceEnterprise` from Ocean's address data (`ADDRESS_FILE` if set), if any. */
+export function enterpriseFixedRateExchangeAddress(
+  chainId: number
+): string | undefined {
+  let addresses: Record<string, unknown> | null = null
+
+  try {
+    addresses = getOceanArtifactsAddressesByChainId(chainId)
+  } catch {
+    addresses = null
+  }
+
+  const enterprise = addresses?.FixedPriceEnterprise
+
+  return typeof enterprise === 'string' && isAddress(enterprise)
+    ? enterprise
+    : undefined
 }
 
 /**

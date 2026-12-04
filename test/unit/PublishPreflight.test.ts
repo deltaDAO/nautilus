@@ -159,6 +159,8 @@ vi.mock('../../src/utils/contracts.js', async (importOriginal) => {
 /** A dispenser as `publish()` creates it for a `{ type: 'free' }` service. */
 const freeDispenser = vi.hoisted(() => ({
   schema: 'free' as const,
+  // The config's dispenserAddress (OWNER_ADDRESS in the Asset fixture).
+  dispenserAddress: '0x0DB823218e337a6817e6D7740eb17635DEAdafAF',
   active: true,
   owner: '',
   maxTokens: '1.0',

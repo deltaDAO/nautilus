@@ -1,5 +1,5 @@
 ---
-description: "getOceanConfig returns the ocean.js Config a nautilus instance settled on: ConfigHelper's entry for the signer's chain with your overrides merged in."
+description: "getOceanConfig returns the ocean.js Config a nautilus instance settled on: ConfigHelper's entry for the signer's chain, with FixedPriceEnterprise as the fixed-rate exchange and your overrides merged in."
 ---
 
 # getOceanConfig
@@ -8,7 +8,11 @@ The resolved chain configuration.
 
 Read this back when you want to see what `Nautilus.create` actually settled on: the config it
 uses is `ConfigHelper`'s entry for the signer's chain, with your `config` overrides merged over
-it.
+it. Where Ocean's address data lists a `FixedPriceEnterprise` for the chain, that contract
+replaces `ConfigHelper`'s plain `FixedPrice` as the default `fixedRateExchangeAddress`.
+
+The package also exports `getOceanConfig(chainId)`. It returns the same defaults for a chain id,
+without your overrides, or `null` when ocean.js ships none.
 
 ## Usage
 

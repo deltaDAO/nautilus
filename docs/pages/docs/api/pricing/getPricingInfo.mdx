@@ -34,6 +34,14 @@ neither, which yields `schema: 'none'` — it simply cannot be ordered.
 listed on the datatoken. Only an **active** one is reported as `'fixed'`, so a datatoken
 whose exchanges are all dead falls through to its dispenser, or to `'none'`.
 
+Each entry names the contract its exchange is on, and nautilus reads the exchange there. A
+chain can have both Ocean's plain `FixedPrice` and Ocean Enterprise's `FixedPriceEnterprise`,
+and an exchange id is unknown on the other one. The contract comes back as `exchangeAddress`.
+The config's `fixedRateExchangeAddress` applies only to an entry that names no contract.
+
+For a free datatoken, `dispenserAddress` is the config's `dispenserAddress` when the datatoken
+lists it, else the first dispenser the datatoken lists.
+
 ## Parameters
 
 ### signer
@@ -54,5 +62,5 @@ The chain config. Read it from the instance with
 [`getOceanConfig`](/docs/api/nautilus/getOceanConfig).
 
 Without it, the chain id is read from the signer, and a datatoken with fixed rates is reported
-as `'fixed'` without checking that its exchange is active (that needs the config's
-`fixedRateExchangeAddress`).
+as `'fixed'` with its first entry's exchange id and contract, without checking that the
+exchange is active.

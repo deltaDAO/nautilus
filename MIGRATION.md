@@ -6,6 +6,50 @@ Provider, and DDO v5 instead of v4.1.0.
 
 This is a call-by-call map. If something is not listed, it did not change.
 
+## Upgrading from 2.0.0-beta.5
+
+### Fixed-rate exchanges default to FixedPriceEnterprise
+
+`Nautilus.create` and `getOceanConfig(chainId)` now set `fixedRateExchangeAddress` to the
+chain's `FixedPriceEnterprise` where Ocean's address data lists one. That covers OP Sepolia,
+Optimism, Sepolia and Ethereum mainnet. The deltaDAO market publishes on this contract too.
+Before, nautilus took the plain `FixedPrice` from ocean.js's `ConfigHelper`. Chains without a
+`FixedPriceEnterprise`, such as Pontus-X devnet, keep `FixedPrice`.
+
+If your pricing takes its `fixedRateAddress` from the config, new exchanges are now created on
+`FixedPriceEnterprise`. To keep publishing on the plain `FixedPrice`, pass its address
+yourself, as below. Set the key only when you have an address.
+`fixedRateExchangeAddress: undefined` replaces the default, and `create()` then refuses the
+config.
+
+The two contracts charge different protocol fees. On `FixedPriceEnterprise`, its
+`EnterpriseFeeCollector` sets the fee per base token. On OP Sepolia with devEURAU, one
+datatoken at rate 1 costs 1.019 on `FixedPriceEnterprise` and 1.002 on `FixedPrice`.
+
+```ts
+import { ConfigHelper } from '@oceanprotocol/lib'
+
+const fixedPrice = new ConfigHelper().getConfig(chainId)?.fixedRateExchangeAddress
+
+const nautilus = await Nautilus.create(signer, {
+  config: fixedPrice ? { fixedRateExchangeAddress: fixedPrice } : {}
+})
+```
+
+`completePublish()` now refuses to reuse a datatoken whose exchange is on another contract
+than its service's `fixedRateAddress`. It also refuses one whose dispenser is not the config's
+`dispenserAddress`. Both count as a pricing difference, like any other.
+
+Existing exchanges need no change. `getPricingInfo()` reads each exchange on the contract its
+datatoken lists, and returns that contract as `PricingInfo.exchangeAddress`.
+`getOrderPrice()`, `order()`, `editPrice()` and `completePublish()` use it, whatever contract
+the config names. Before, an exchange on the other contract read as inactive. Its asset
+showed as unpriced (or free, with a dispenser) and could not be ordered or repriced.
+
+Free datatokens work the same way. `PricingInfo.dispenserAddress` is the dispenser the
+datatoken is registered on, and `order()` and `completePublish()` use it.
+`config.dispenserAddress` and its default are unchanged. New dispensers are created on it.
+
 ## Upgrading to 2.0.0-beta.4
 
 > [!WARNING]

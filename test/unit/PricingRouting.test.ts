@@ -664,3 +664,259 @@ describe('publish-market fee approval', () => {
     )
   })
 })
+
+describe('an exchange on another contract than the config names', () => {
+  // e.g. `FixedPriceEnterprise` beside the plain `FixedPrice`; the id is unknown on the other.
+  const OWN_CONTRACT = '0x9999999999999999999999999999999999999999'
+  const ZERO_EXCHANGE = {
+    active: false,
+    baseToken: ZERO_ADDRESS,
+    btDecimals: '0',
+    datatoken: ZERO_ADDRESS
+  }
+
+  /** Each exchange answers only on its own contract; returns every address a contract was built for. */
+  function mockContracts(
+    fixedRates: unknown[],
+    exchangesByContract: Record<string, Record<string, unknown>>,
+    calls: Record<string, unknown> = {}
+  ) {
+    constructs(vi.mocked(Datatoken), {
+      getId: async () => 1,
+      getFixedRates: async () => fixedRates,
+      getDispensers: async () => [],
+      getPublishingMarketFee: async () => publishMarketFee,
+      ...calls
+    })
+
+    const builtFor: string[] = []
+    vi.mocked(FixedRateExchange).mockImplementation(function (
+      this: void,
+      address: string
+    ) {
+      builtFor.push(address)
+      const own = exchangesByContract[address.toLowerCase()] ?? {}
+
+      return {
+        getExchange: async (id: string) => own[id] ?? ZERO_EXCHANGE,
+        calcBaseInGivenDatatokensOut: vi.fn(async () => ({
+          baseTokenAmount: '3',
+          oceanFeeAmount: '0',
+          marketFeeAmount: '0',
+          consumeMarketFeeAmount: '0'
+        })),
+        buyDatatokens: vi.fn(async () => ({
+          wait: async () => ({ hash: '0xbuy' })
+        }))
+      } as never
+    } as never)
+
+    return builtFor
+  }
+
+  it('reads each getFixedRates() entry on its own contract', async () => {
+    const builtFor = mockContracts(
+      [{ contractAddress: OWN_CONTRACT, id: '0xlive' }],
+      { [OWN_CONTRACT.toLowerCase()]: { '0xlive': exchange() } }
+    )
+
+    const pricing = await getPricingInfo(signer, DATATOKEN, chainConfig)
+
+    expect(pricing.schema).to.equal('fixed')
+    expect(pricing.exchangeId).to.equal('0xlive')
+    expect(pricing.exchangeAddress).to.equal(OWN_CONTRACT)
+    expect(pricing.baseTokenAddress).to.equal(BASE_TOKEN)
+    expect(builtFor).to.deep.equal([OWN_CONTRACT])
+  })
+
+  it('reports a lowercase contractAddress checksummed', async () => {
+    const MIXED_CASE = '0xaAaAaAaaAaAaAaaAaAAAAAAAAaaaAaAaAaaAaaAa'
+    mockContracts(
+      [{ contractAddress: MIXED_CASE.toLowerCase(), id: '0xlive' }],
+      { [MIXED_CASE.toLowerCase()]: { '0xlive': exchange() } }
+    )
+
+    const pricing = await getPricingInfo(signer, DATATOKEN, chainConfig)
+
+    expect(pricing.exchangeAddress).to.equal(MIXED_CASE)
+  })
+
+  it('reads tuple-shaped entries (contractAddress first, id second)', async () => {
+    mockContracts([[OWN_CONTRACT, '0xlive']], {
+      [OWN_CONTRACT.toLowerCase()]: { '0xlive': exchange() }
+    })
+
+    const pricing = await getPricingInfo(signer, DATATOKEN, chainConfig)
+
+    expect(pricing.exchangeAddress).to.equal(OWN_CONTRACT)
+    expect(pricing.exchangeId).to.equal('0xlive')
+  })
+
+  it('finds the active exchange among entries on different contracts', async () => {
+    // A dead exchange on the config's contract, the live one on the other.
+    const builtFor = mockContracts(
+      [
+        { contractAddress: chainConfig.fixedRateExchangeAddress, id: '0xdead' },
+        { contractAddress: OWN_CONTRACT, id: '0xlive' }
+      ],
+      {
+        [(chainConfig.fixedRateExchangeAddress as string).toLowerCase()]: {
+          '0xdead': exchange({ active: false })
+        },
+        [OWN_CONTRACT.toLowerCase()]: { '0xlive': exchange() }
+      }
+    )
+
+    const pricing = await getPricingInfo(signer, DATATOKEN, chainConfig)
+
+    expect(pricing.exchangeId).to.equal('0xlive')
+    expect(pricing.exchangeAddress).to.equal(OWN_CONTRACT)
+    expect(builtFor).to.deep.equal([
+      chainConfig.fixedRateExchangeAddress,
+      OWN_CONTRACT
+    ])
+  })
+
+  it("falls back to the config's contract for an entry that names none", async () => {
+    const builtFor = mockContracts(['0xlive'], {
+      [(chainConfig.fixedRateExchangeAddress as string).toLowerCase()]: {
+        '0xlive': exchange()
+      }
+    })
+
+    const pricing = await getPricingInfo(signer, DATATOKEN, chainConfig)
+
+    expect(pricing.exchangeAddress).to.equal(
+      chainConfig.fixedRateExchangeAddress
+    )
+    expect(builtFor).to.deep.equal([chainConfig.fixedRateExchangeAddress])
+  })
+
+  it('prices, approves and orders on the contract the exchange lives on (template 1)', async () => {
+    const startOrder = vi.fn(async () => ({
+      wait: async () => ({ hash: '0xorder' })
+    }))
+    const builtFor = mockContracts(
+      [{ contractAddress: OWN_CONTRACT, id: '0xlive' }],
+      { [OWN_CONTRACT.toLowerCase()]: { '0xlive': exchange() } },
+      { startOrder }
+    )
+
+    const pricing = await getPricingInfo(signer, DATATOKEN, chainConfig)
+    const price = await getOrderPrice(signer, pricing, chainConfig)
+
+    expect(price.total).to.equal('3')
+
+    await order({
+      signer,
+      config: chainConfig,
+      pricing,
+      price,
+      serviceIndex: 0,
+      providerFees: signedProviderFee({ providerFeeAmount: '0' }),
+      consumer: CONSUMER
+    })
+
+    // Read, quoted and bought on the exchange's own contract only.
+    expect(builtFor).to.not.include(chainConfig.fixedRateExchangeAddress)
+    expect(new Set(builtFor)).to.deep.equal(new Set([OWN_CONTRACT]))
+
+    const [, , , token, spender] = vi.mocked(approve).mock.calls[0]
+    expect(token).to.equal(BASE_TOKEN)
+    expect(spender).to.equal(OWN_CONTRACT)
+    expect(startOrder).toHaveBeenCalledOnce()
+  })
+
+  it('names the exchange contract in buyFromFreAndOrder (template 2)', async () => {
+    const buyFromFreAndOrder = vi
+      .fn()
+      .mockResolvedValue({ wait: async () => ({ hash: '0xreceipt' }) })
+    mockContracts(
+      [{ contractAddress: OWN_CONTRACT, id: '0xlive' }],
+      { [OWN_CONTRACT.toLowerCase()]: { '0xlive': exchange() } },
+      { getId: async () => 2, buyFromFreAndOrder }
+    )
+
+    const pricing = await getPricingInfo(signer, DATATOKEN, chainConfig)
+
+    await order({
+      signer,
+      config: chainConfig,
+      pricing,
+      price: await getOrderPrice(signer, pricing, chainConfig),
+      serviceIndex: 0,
+      providerFees: signedProviderFee({ providerFeeAmount: '0' }),
+      consumer: CONSUMER
+    })
+
+    const [, , freParams] = buyFromFreAndOrder.mock.calls[0]
+    expect(freParams.exchangeContract).to.equal(OWN_CONTRACT)
+    expect(freParams.exchangeId).to.equal('0xlive')
+  })
+})
+
+describe('a dispenser other than the config names', () => {
+  const OWN_DISPENSER = '0x9999999999999999999999999999999999999999'
+
+  function mockDispensers(dispensers: unknown[]) {
+    constructs(vi.mocked(Datatoken), {
+      getId: async () => 2,
+      getFixedRates: async () => [],
+      getDispensers: async () => dispensers,
+      getPublishingMarketFee: async () => publishMarketFee
+    })
+  }
+
+  it("reports the datatoken's own dispenser", async () => {
+    mockDispensers([OWN_DISPENSER])
+
+    const pricing = await getPricingInfo(signer, DATATOKEN, chainConfig)
+
+    expect(pricing.schema).to.equal('free')
+    expect(pricing.dispenserAddress).to.equal(OWN_DISPENSER)
+  })
+
+  it("keeps the config's dispenser when the datatoken is registered on it too", async () => {
+    mockDispensers([OWN_DISPENSER, chainConfig.dispenserAddress])
+
+    const pricing = await getPricingInfo(signer, DATATOKEN, chainConfig)
+
+    expect(pricing.dispenserAddress).to.equal(chainConfig.dispenserAddress)
+  })
+
+  it('leaves the address out for entries that are not addresses, so the config is the fallback', async () => {
+    mockDispensers(['0xdispenser'])
+
+    const pricing = await getPricingInfo(signer, DATATOKEN, chainConfig)
+
+    expect(pricing.schema).to.equal('free')
+    expect(pricing.dispenserAddress).to.equal(undefined)
+  })
+
+  it("orders from the datatoken's own dispenser end to end (template 2)", async () => {
+    const buyFromDispenserAndOrder = vi
+      .fn()
+      .mockResolvedValue({ wait: async () => ({ hash: '0xreceipt' }) })
+    constructs(vi.mocked(Datatoken), {
+      getId: async () => 2,
+      getFixedRates: async () => [],
+      getDispensers: async () => [OWN_DISPENSER],
+      getPublishingMarketFee: async () => publishMarketFee,
+      buyFromDispenserAndOrder
+    })
+
+    const pricing = await getPricingInfo(signer, DATATOKEN, chainConfig)
+
+    await order({
+      signer,
+      config: chainConfig,
+      pricing,
+      price: await getOrderPrice(signer, pricing, chainConfig),
+      serviceIndex: 0,
+      providerFees: signedProviderFee({ providerFeeAmount: '0' }),
+      consumer: CONSUMER
+    })
+
+    expect(buyFromDispenserAndOrder.mock.calls[0][2]).to.equal(OWN_DISPENSER)
+  })
+})

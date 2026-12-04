@@ -36,7 +36,13 @@ import {
   type ProviderFeeLimits,
   quoteProviderFee
 } from './paymentLimits.js'
-import type { ConsumeMarketFee, OrderPrice, PricingInfo } from './pricing.js'
+import {
+  type ConsumeMarketFee,
+  dispenserAddressOf,
+  exchangeAddressOf,
+  type OrderPrice,
+  type PricingInfo
+} from './pricing.js'
 import {
   assertProviderFeeSignature,
   chargedProviderFee
@@ -279,7 +285,11 @@ type OrderRoute =
       baseTokenAddress: string
       consumeMarket: ConsumeMarketFee
     }
-  | { schema: 'free'; atomic: boolean; dispenserAddress: string }
+  | {
+      schema: 'free'
+      atomic: boolean
+      dispenserAddress: string
+    }
 
 /** Checks that the pricing can be ordered at all, before anything is approved. */
 function routeOf(request: OrderRequest): OrderRoute {
@@ -298,15 +308,10 @@ function routeOf(request: OrderRequest): OrderRoute {
           `Could not read the base token of fixed-rate exchange ${pricing.exchangeId}.`
         )
 
-      if (!config.fixedRateExchangeAddress)
-        throw new Error(
-          'The chain config has no fixedRateExchangeAddress, so fixed-rate assets cannot be ordered.'
-        )
-
       return {
         schema: 'fixed',
         atomic,
-        exchangeAddress: config.fixedRateExchangeAddress,
+        exchangeAddress: exchangeAddressOf(pricing, config),
         exchangeId: pricing.exchangeId,
         baseTokenAddress: pricing.baseTokenAddress,
         // The exchange pays its swap fee to whichever address the order names. That
@@ -317,15 +322,10 @@ function routeOf(request: OrderRequest): OrderRoute {
       }
     }
     case 'free':
-      if (!config.dispenserAddress)
-        throw new Error(
-          'The chain config has no dispenserAddress, so free assets cannot be ordered.'
-        )
-
       return {
         schema: 'free',
         atomic,
-        dispenserAddress: config.dispenserAddress
+        dispenserAddress: dispenserAddressOf(pricing, config)
       }
     default:
       throw new Error(
@@ -369,15 +369,13 @@ interface Allowance {
  *   - the provider fee, in its own token, to the datatoken.
  */
 function allowancesFor(request: OrderRequest, route: OrderRoute): Allowance[] {
-  const { config, pricing, price, providerFees } = request
+  const { pricing, price, providerFees } = request
   const spends: Spend[] = []
 
   if (route.schema === 'fixed')
     spends.push({
       token: route.baseTokenAddress,
-      spender: route.atomic
-        ? pricing.datatokenAddress
-        : (config.fixedRateExchangeAddress as string),
+      spender: route.atomic ? pricing.datatokenAddress : route.exchangeAddress,
       amount: toUnits(price.total, pricing.baseTokenDecimals ?? 18),
       what: 'purchase',
       swap: true

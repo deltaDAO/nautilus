@@ -12,13 +12,16 @@ import {
 import { getDatatokenForService, getService } from '../ddo/read.js'
 import { type Logger, log } from '../log/logger.js'
 import { confirmTransaction } from './order.js'
-import { getPricingInfo } from './pricing.js'
+import { exchangeAddressOf, getPricingInfo } from './pricing.js'
 
 /**
  * Changes the price of a fixed-rate service.
  *
  * The exchange id is read from chain rather than the subgraph. Only fixed-rate services can
  * be repriced — a dispenser has no rate to set.
+ *
+ * The rate is set on the contract the datatoken lists the exchange on; elsewhere `setRate`
+ * reverts.
  */
 export async function editPrice(params: {
   asset: unknown
@@ -54,8 +57,10 @@ export async function editPrice(params: {
     { exchangeId: pricing.exchangeId, newPrice }
   )
 
+  const exchangeAddress = exchangeAddressOf(pricing, chainConfig)
+
   const exchange = new FixedRateExchange(
-    chainConfig.fixedRateExchangeAddress as string,
+    exchangeAddress,
     signer,
     chainConfig.chainId,
     chainConfig
@@ -65,7 +70,7 @@ export async function editPrice(params: {
     'setRate',
     await exchange.setRate(pricing.exchangeId, newPrice),
     signer,
-    chainConfig.fixedRateExchangeAddress
+    exchangeAddress
   )
 }
 
