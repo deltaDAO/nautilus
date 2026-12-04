@@ -21,8 +21,9 @@ const BASE_TOKEN = '0x4444444444444444444444444444444444444444'
 const COLLECTOR = '0x5555555555555555555555555555555555555555'
 const ZERO = '0x0000000000000000000000000000000000000000'
 const DATATOKEN = '0x6666666666666666666666666666666666666666'
-/** An exchange contract other than the config's. */
-const ENTERPRISE_EXCHANGE = '0x7777777777777777777777777777777777777777'
+/** OP Sepolia's `FixedPriceEnterprise` and `Dispenser` (ocean.js's address data), not the config's. */
+const ENTERPRISE_EXCHANGE = '0x6976320eC365202118B4B0B0906E13DDf21633A5'
+const CHAIN_DISPENSER = '0x30E4CC2C7A9c6aA2b2Ce93586E3Df24a3A00bcDD'
 
 const reads = vi.hoisted(() => ({
   exchange: {} as Record<string, unknown>,
@@ -278,7 +279,7 @@ describe('pricingMismatches', () => {
 
 describe('readExistingPricing', () => {
   const config = {
-    chainId: 32456,
+    chainId: 11155420,
     fixedRateExchangeAddress: OTHER,
     dispenserAddress: FACTORY
   } as never
@@ -372,14 +373,14 @@ describe('readExistingPricing', () => {
       signer,
       chainConfig: config,
       datatokenAddress: DATATOKEN,
-      info: { schema: 'free', dispenserAddress: ENTERPRISE_EXCHANGE } as never
+      info: { schema: 'free', dispenserAddress: CHAIN_DISPENSER } as never
     })
 
     expect(existing).to.deep.equal({
       ...dispenser,
-      dispenserAddress: ENTERPRISE_EXCHANGE
+      dispenserAddress: CHAIN_DISPENSER
     })
-    expect(reads.addresses).to.deep.equal([ENTERPRISE_EXCHANGE])
+    expect(reads.addresses).to.deep.equal([CHAIN_DISPENSER])
   })
 
   it('refuses a datatoken without pricing, or an exchange without an id', async () => {

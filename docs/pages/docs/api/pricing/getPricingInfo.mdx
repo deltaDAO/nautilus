@@ -40,7 +40,12 @@ and an exchange id is unknown on the other one. The contract comes back as `exch
 The config's `fixedRateExchangeAddress` applies only to an entry that names no contract.
 
 For a free datatoken, `dispenserAddress` is the config's `dispenserAddress` when the datatoken
-lists it, else the first dispenser the datatoken lists.
+lists it, else the first known dispenser the datatoken lists.
+
+nautilus skips entries on any contract other than the chain's `FixedPrice`,
+`FixedPriceEnterprise` and `Dispenser` from Ocean's address data, or the config's
+`fixedRateExchangeAddress` and `dispenserAddress`. When only such entries are left, it throws
+and names them.
 
 ## Parameters
 

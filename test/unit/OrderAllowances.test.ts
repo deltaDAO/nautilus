@@ -48,8 +48,9 @@ vi.mock('@oceanprotocol/lib', async (importOriginal) => {
 })
 
 const EXCHANGE = '0x1111111111111111111111111111111111111111'
-/** An exchange contract other than the config's. */
-const OWN_EXCHANGE = '0xaAaAaAaaAaAaAaaAaAAAAAAAAaaaAaAaAaaAaaAa'
+/** The chain's own `FixedPrice` and `Dispenser` (ocean.js's address data), not the config's. */
+const OWN_EXCHANGE = '0x8372715D834d286c9aECE1AcD51Da5755B32D505'
+const OWN_DISPENSER = '0x5461b629E01f72E0A468931A36e039Eea394f9eA'
 const DISPENSER = '0x2222222222222222222222222222222222222222'
 const DATATOKEN = '0x3333333333333333333333333333333333333333'
 const BASE_TOKEN = '0x4444444444444444444444444444444444444444'
@@ -547,13 +548,13 @@ describe('order() checks everything before the first approval', () => {
       schema: 'free',
       templateId: 1,
       datatokenAddress: DATATOKEN,
-      dispenserAddress: OWN_EXCHANGE,
+      dispenserAddress: OWN_DISPENSER,
       publishMarketFee: NO_PUBLISH_FEE
     })
 
     expect(
       vi.mocked(Dispenser).mock.calls.map((call) => call[0])
-    ).to.deep.equal([OWN_EXCHANGE])
+    ).to.deep.equal([OWN_DISPENSER])
     expect(dispenser.dispense).toHaveBeenCalledOnce()
   })
 
@@ -564,13 +565,13 @@ describe('order() checks everything before the first approval', () => {
       schema: 'free',
       templateId: 2,
       datatokenAddress: DATATOKEN,
-      dispenserAddress: OWN_EXCHANGE,
+      dispenserAddress: OWN_DISPENSER,
       publishMarketFee: NO_PUBLISH_FEE
     })
 
     const [, , dispenserAddress] = datatoken.buyFromDispenserAndOrder.mock
       .calls[0] as unknown as [string, unknown, string]
-    expect(dispenserAddress).to.equal(OWN_EXCHANGE)
+    expect(dispenserAddress).to.equal(OWN_DISPENSER)
   })
 
   it('orders a free datatoken on its own dispenser with no dispenserAddress in the config', async () => {
@@ -583,7 +584,7 @@ describe('order() checks everything before the first approval', () => {
         schema: 'free',
         templateId: 1,
         datatokenAddress: DATATOKEN,
-        dispenserAddress: OWN_EXCHANGE,
+        dispenserAddress: OWN_DISPENSER,
         publishMarketFee: NO_PUBLISH_FEE
       },
       price,

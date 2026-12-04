@@ -22,6 +22,19 @@ and looked inactive, so its asset showed as unpriced.
   config is now created on `FixedPriceEnterprise`. Pass the plain `FixedPrice` to keep it.
   `EnterpriseFeeCollector` sets `FixedPriceEnterprise`'s protocol fee per base token, and it
   can be higher. On OP Sepolia with devEURAU it is 1.9%, against 0.2% on `FixedPrice`.
+  `FixedPriceEnterprise` also sells only for base tokens that `EnterpriseFeeCollector`
+  allows. It creates an exchange in any base token, but every purchase in another one
+  reverts. On Ethereum mainnet and Optimism the collector allows native USDC but not OCEAN or
+  WETH. On Sepolia and OP Sepolia it allows OCEAN.
+- **`publish()`, `completePublish()` and `edit()` check the base token.** Before any
+  transaction, they ask `EnterpriseFeeCollector.isTokenAllowed()` about each new fixed-rate
+  exchange on the chain's `FixedPriceEnterprise`. A base token the collector does not allow
+  fails with an error that names it. Use an allowed token, or pass the plain `FixedPrice` as
+  `fixedRateAddress`.
+- **`FixedPriceEnterprise` comes from one source.** `ConfigHelper` finds a chain's addresses
+  by network name, the address data by chain id. With an `ADDRESS_FILE` keyed differently,
+  the two can disagree. nautilus takes `FixedPriceEnterprise` only from an address-data entry
+  whose `FixedPrice` is `ConfigHelper`'s, and keeps `ConfigHelper`'s `FixedPrice` otherwise.
 
 **Fixes**
 
@@ -43,9 +56,18 @@ and looked inactive, so its asset showed as unpriced.
   4, `dispense` on template 1), and so does `completePublish()`'s check of a reused datatoken.
   `config.dispenserAddress` now only creates dispensers and serves as the fallback. Its
   default is unchanged, since Ocean's address data lists one `Dispenser` per chain.
+- **Only known contracts are used.** nautilus accepts an exchange contract only if it is
+  the chain's `FixedPrice` or `FixedPriceEnterprise` from Ocean's address data, or the
+  config's `fixedRateExchangeAddress`. It accepts a dispenser only if it is the chain's
+  `Dispenser` or the config's `dispenserAddress`. `getPricingInfo()` skips any other
+  `getFixedRates()` or `getDispensers()` entry, and throws when only such entries are left.
+  `exchangeAddressOf()` and `dispenserAddressOf()` throw for any other contract, so `order()`
+  approves nothing for it. `publish()`, `completePublish()` and `edit()` refuse new pricing on
+  any other contract before any transaction. For a custom deployment, set the two addresses
+  in the config.
 
 **New**
 
 - `PricingInfo.exchangeAddress` and `PricingInfo.dispenserAddress`.
 - `exchangeAddressOf(pricing, config)` and `dispenserAddressOf(pricing, config)`, which
-  resolve them and fall back to the config.
+  resolve them, fall back to the config and refuse unknown contracts.

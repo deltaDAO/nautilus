@@ -19,7 +19,10 @@ export function getOceanConfig(
 
   if (!config) return null
 
-  const enterprise = enterpriseFixedRateExchangeAddress(chainId)
+  const enterprise = enterpriseContracts(
+    chainId,
+    config.fixedRateExchangeAddress
+  )?.fixedPriceEnterprise
 
   return enterprise
     ? { ...config, fixedRateExchangeAddress: enterprise }
@@ -30,6 +33,77 @@ export function getOceanConfig(
 export function enterpriseFixedRateExchangeAddress(
   chainId: number
 ): string | undefined {
+  return getChainContracts(chainId).fixedPriceEnterprise
+}
+
+/** A chain's exchange and dispenser contracts, as ocean.js lists them. */
+export interface ChainContracts {
+  /** `ConfigHelper`'s `fixedRateExchangeAddress`. */
+  fixedPrice?: string
+  fixedPriceEnterprise?: string
+  /** Holds the base-token allowlist of `FixedPriceEnterprise`. */
+  enterpriseFeeCollector?: string
+  /** `ConfigHelper`'s `dispenserAddress`. */
+  dispenser?: string
+}
+
+const helperContracts = new Map<
+  string,
+  Pick<ChainContracts, 'fixedPrice' | 'dispenser'>
+>()
+
+/** The chain's contracts; enterprise ones only from an address-data entry with `ConfigHelper`'s `FixedPrice`. */
+export function getChainContracts(chainId: number): ChainContracts {
+  const key = `${chainId}|${process.env.ADDRESS_FILE ?? ''}`
+  let helper = helperContracts.get(key)
+
+  if (!helper) {
+    let config: Config | null = null
+    try {
+      config = new ConfigHelper().getConfig(chainId) || null
+    } catch {
+      config = null
+    }
+
+    const fixedPrice = addressOrUndefined(config?.fixedRateExchangeAddress)
+    const dispenser = addressOrUndefined(config?.dispenserAddress)
+    helper = {
+      ...(fixedPrice ? { fixedPrice } : {}),
+      ...(dispenser ? { dispenser } : {})
+    }
+    helperContracts.set(key, helper)
+  }
+
+  return { ...helper, ...enterpriseContracts(chainId, helper.fixedPrice) }
+}
+
+/** The chain's `FixedPrice` and `FixedPriceEnterprise`, and `config.fixedRateExchangeAddress`. */
+export function knownExchanges(
+  config: Config,
+  chain = getChainContracts(Number(config.chainId))
+): string[] {
+  return [
+    chain.fixedPrice,
+    chain.fixedPriceEnterprise,
+    config.fixedRateExchangeAddress
+  ].filter((address): address is string => Boolean(address))
+}
+
+/** The chain's `Dispenser` and `config.dispenserAddress`. */
+export function knownDispensers(
+  config: Config,
+  chain = getChainContracts(Number(config.chainId))
+): string[] {
+  return [chain.dispenser, config.dispenserAddress].filter(
+    (address): address is string => Boolean(address)
+  )
+}
+
+/** The enterprise contracts of the address-data entry whose `FixedPrice` is `fixedPrice`. */
+function enterpriseContracts(
+  chainId: number,
+  fixedPrice: string | undefined
+): Pick<ChainContracts, 'fixedPriceEnterprise' | 'enterpriseFeeCollector'> {
   let addresses: Record<string, unknown> | null = null
 
   try {
@@ -38,11 +112,33 @@ export function enterpriseFixedRateExchangeAddress(
     addresses = null
   }
 
-  const enterprise = addresses?.FixedPriceEnterprise
+  const listed = addressOrUndefined(addresses?.FixedPrice)
 
-  return typeof enterprise === 'string' && isAddress(enterprise)
-    ? enterprise
-    : undefined
+  if (!listed || !fixedPrice || !sameAddress(listed, fixedPrice)) return {}
+
+  const fixedPriceEnterprise = addressOrUndefined(
+    addresses?.FixedPriceEnterprise
+  )
+  const enterpriseFeeCollector = addressOrUndefined(
+    addresses?.EnterpriseFeeCollector
+  )
+
+  return {
+    ...(fixedPriceEnterprise ? { fixedPriceEnterprise } : {}),
+    ...(enterpriseFeeCollector ? { enterpriseFeeCollector } : {})
+  }
+}
+
+function addressOrUndefined(value: unknown): string | undefined {
+  return typeof value === 'string' && isAddress(value) ? value : undefined
+}
+
+/** Case-insensitive; `false` when either is missing. */
+export function sameAddress(
+  a: string | undefined,
+  b: string | undefined
+): boolean {
+  return Boolean(a && b && a.toLowerCase() === b.toLowerCase())
 }
 
 /**

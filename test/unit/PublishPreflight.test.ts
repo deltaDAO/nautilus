@@ -138,7 +138,36 @@ vi.mock('@oceanprotocol/lib', async (importOriginal) => {
       async checkNFT(nftAddress: string) {
         return nftState.factoryListed || nftAddress
       }
+    },
+    EnterpriseFeeCollectorContract: class {
+      async isTokenAllowed(token: string) {
+        return enterprise.allowed.includes(token)
+      }
     }
+  }
+})
+
+/** A `FixedPriceEnterprise` on the test chain, when a test sets one. */
+const enterprise = vi.hoisted(() => ({
+  exchange: undefined as string | undefined,
+  allowed: [] as string[]
+}))
+
+vi.mock('../../src/utils/index.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../src/utils/index.js')>()
+
+  return {
+    ...actual,
+    getChainContracts: (chainId: number) => ({
+      ...actual.getChainContracts(chainId),
+      ...(enterprise.exchange
+        ? {
+            fixedPriceEnterprise: enterprise.exchange,
+            enterpriseFeeCollector: '0x00000000000000000000000000000000000000ec'
+          }
+        : {})
+    })
   }
 })
 
@@ -343,6 +372,8 @@ beforeEach(() => {
   nftState.nonces = { pending: 4, latest: 4 }
   nftState.receipts = {}
   nftState.pendingTxs = []
+  enterprise.exchange = undefined
+  enterprise.allowed = []
   freeDispenser.owner = SIGNER_ADDRESS
   freeDispenser.paymentCollector = SIGNER_ADDRESS
   vi.mocked(writeMetadata).mockImplementation(
@@ -2406,5 +2437,173 @@ describe('publish preflight on a node with the native SSI module', () => {
     expect(node.calls.validateRego).to.deep.equal([
       { code: 'package x\nallow := true', policy: V2 }
     ])
+  })
+})
+
+describe('new pricing nautilus could not read or sell from', () => {
+  const ENTERPRISE_EXCHANGE = '0x000000000000000000000000000000000000fe0e'
+  const FOREIGN = '0x000000000000000000000000000000000000f0e1'
+  const BASE_TOKEN = '0x000000000000000000000000000000000000b45e'
+
+  function paidService(fixedRateAddress = ENTERPRISE_EXCHANGE) {
+    return new ServiceBuilder<ServiceTypes.ACCESS, FileTypes.URL>({
+      serviceType: ServiceTypes.ACCESS
+    })
+      .setServiceEndpoint('https://node.test.invalid')
+      .setName('Paid Service')
+      .setPricing({
+        type: 'fixed',
+        freCreationParams: {
+          fixedRateAddress,
+          baseTokenAddress: BASE_TOKEN,
+          baseTokenDecimals: 18,
+          datatokenDecimals: 18,
+          fixedRate: '1',
+          marketFee: '0',
+          marketFeeCollector: OWNER_ADDRESS
+        }
+      })
+      .addFile({
+        type: 'url',
+        url: 'https://files.test.invalid/a.csv',
+        method: 'GET'
+      })
+      .build()
+  }
+
+  function assetWith(entry: ReturnType<typeof service>) {
+    return new AssetBuilder()
+      .setType('dataset')
+      .setName('Priced')
+      .setProvidedBy('deltaDAO AG')
+      .setDescription('A description')
+      .addService(entry)
+      .build()
+  }
+
+  const editWith = (entry: ReturnType<typeof service>) =>
+    new AssetBuilder(getAssetFixture()).addService(entry).build()
+
+  function expectNothingSent() {
+    expect(vi.mocked(createNftWithService)).not.toHaveBeenCalled()
+    expect(vi.mocked(createDatatokenForService)).not.toHaveBeenCalled()
+    expect(vi.mocked(createPricingForDatatoken)).not.toHaveBeenCalled()
+    expect(vi.mocked(writeMetadata)).not.toHaveBeenCalled()
+  }
+
+  describe('a base token the FixedPriceEnterprise collector does not allow', () => {
+    const refused = new RegExp(`base token ${BASE_TOKEN} .*does not allow`)
+
+    beforeEach(() => {
+      enterprise.exchange = ENTERPRISE_EXCHANGE
+    })
+
+    it('publish mints nothing', async () => {
+      const { nautilus } = await createNautilus()
+
+      await expectThrowsAsync(
+        () => nautilus.publish(assetWith(paidService())),
+        refused
+      )
+      expectNothingSent()
+    })
+
+    it('publish goes ahead when the collector allows the token', async () => {
+      enterprise.allowed = [BASE_TOKEN]
+      const { nautilus } = await createNautilus()
+
+      await nautilus.publish(assetWith(paidService()))
+
+      expect(vi.mocked(createNftWithService)).toHaveBeenCalledOnce()
+    })
+
+    it('completePublish creates no datatoken', async () => {
+      nftState.datatokens = []
+      const { nautilus } = await createNautilus()
+
+      await expectThrowsAsync(
+        () => nautilus.completePublish(NFT_ADDRESS, assetWith(paidService())),
+        refused
+      )
+      expectNothingSent()
+    })
+
+    it('edit creates no datatoken', async () => {
+      const { nautilus } = await createNautilus()
+
+      await expectThrowsAsync(
+        () => nautilus.edit(editWith(paidService())),
+        refused
+      )
+      expectNothingSent()
+    })
+  })
+
+  describe('an exchange contract that is neither the chain’s nor the config’s', () => {
+    const refused = new RegExp(
+      `exchange on ${FOREIGN}, which is not this chain's.*Nothing was sent.*set fixedRateExchangeAddress in the config`
+    )
+
+    it('publish mints nothing', async () => {
+      const { nautilus } = await createNautilus()
+
+      await expectThrowsAsync(
+        () => nautilus.publish(assetWith(paidService(FOREIGN))),
+        refused
+      )
+      expectNothingSent()
+    })
+
+    it('completePublish creates no datatoken', async () => {
+      nftState.datatokens = []
+      const { nautilus } = await createNautilus()
+
+      await expectThrowsAsync(
+        () =>
+          nautilus.completePublish(
+            NFT_ADDRESS,
+            assetWith(paidService(FOREIGN))
+          ),
+        refused
+      )
+      expectNothingSent()
+    })
+
+    it('edit creates no datatoken', async () => {
+      const { nautilus } = await createNautilus()
+
+      await expectThrowsAsync(
+        () => nautilus.edit(editWith(paidService(FOREIGN))),
+        refused
+      )
+      expectNothingSent()
+    })
+
+    it('publish accepts the config’s own fixedRateExchangeAddress', async () => {
+      const { nautilus } = await createNautilus({
+        config: { fixedRateExchangeAddress: FOREIGN }
+      })
+
+      await nautilus.publish(assetWith(paidService(FOREIGN)))
+
+      expect(vi.mocked(createNftWithService)).toHaveBeenCalledOnce()
+    })
+  })
+
+  it('refuses a dispenser that is neither the chain’s nor the config’s', async () => {
+    const { nautilus } = await createNautilus()
+    const free = service()
+    free.pricing = {
+      type: 'free',
+      dispenserParams: { dispenserAddress: FOREIGN } as never
+    }
+
+    await expectThrowsAsync(
+      () => nautilus.publish(assetWith(free)),
+      new RegExp(
+        `dispenser on ${FOREIGN}, which is not this chain's.*set dispenserAddress in the config`
+      )
+    )
+    expectNothingSent()
   })
 })

@@ -17,7 +17,13 @@ import {
 } from '@oceanprotocol/lib'
 import { Decimal } from 'decimal.js'
 import { getAddress, isAddress, type Signer } from 'ethers'
-import { getChainId } from './index.js'
+import {
+  getChainContracts,
+  getChainId,
+  knownDispensers,
+  knownExchanges,
+  sameAddress
+} from './index.js'
 
 export type PricingSchema = 'fixed' | 'free' | 'none'
 
@@ -30,12 +36,15 @@ export interface PricingInfo {
   exchangeId?: string
   /**
    * The contract `exchangeId` lives on, from its `getFixedRates()` entry; the id is unknown
-   * on any other. When absent, `config.fixedRateExchangeAddress` is used.
+   * on any other. When absent, `config.fixedRateExchangeAddress` is used. Only the chain's
+   * `FixedPrice` and `FixedPriceEnterprise` and `config.fixedRateExchangeAddress` are
+   * accepted.
    */
   exchangeAddress?: string
   /**
    * The dispenser the datatoken is registered on, when `schema` is `'free'`; on any other
-   * the order reverts. When absent, `config.dispenserAddress` is used.
+   * the order reverts. When absent, `config.dispenserAddress` is used. Only the chain's
+   * `Dispenser` and `config.dispenserAddress` are accepted.
    */
   dispenserAddress?: string
   baseTokenAddress?: string
@@ -101,9 +110,13 @@ export interface OrderPrice {
  * counts as fixed-rate pricing; a datatoken whose exchanges are all deactivated falls
  * through to its dispenser.
  *
+ * Entries on other contracts than the chain's `FixedPrice`, `FixedPriceEnterprise` and
+ * `Dispenser` (or the config's `fixedRateExchangeAddress` and `dispenserAddress`) are
+ * skipped. When only such entries are left, this throws.
+ *
  * @param config the chain config, as `Nautilus.getOceanConfig()` returns it. Without it,
- * the chain id is read from the signer, and a datatoken with fixed rates is reported as
- * `fixed` without its exchange being checked.
+ * the chain id is read from the signer, and the first usable fixed-rate entry is reported as
+ * `fixed` without checking that its exchange is active.
  */
 export async function getPricingInfo(
   signer: Signer,
@@ -126,24 +139,30 @@ export async function getPricingInfo(
       datatoken.getPublishingMarketFee(datatokenAddress)
     ])
 
-  if (fixedRates?.length) {
+  const chain = getChainContracts(Number(chainConfig.chainId))
+  const exchanges = knownExchanges(chainConfig, chain)
+  const usableRates = (fixedRates ?? []).filter((row) =>
+    isKnown(extractExchangeAddress(row), exchanges)
+  )
+
+  if (usableRates.length) {
     // Without a config the entries are not resolved. Report the scheme as read and let
     // `order()` fail on the missing base token, which names the real problem — falling
     // through to 'none' here would blame the datatoken instead.
     if (!config) {
-      const exchangeAddress = extractExchangeAddress(fixedRates[0])
+      const exchangeAddress = extractExchangeAddress(usableRates[0])
 
       return {
         schema: 'fixed',
         templateId: Number(templateId),
         datatokenAddress,
-        exchangeId: extractExchangeId(fixedRates[0]),
+        exchangeId: extractExchangeId(usableRates[0]),
         ...(exchangeAddress ? { exchangeAddress } : {}),
         publishMarketFee
       }
     }
 
-    const active = await findActiveExchange(signer, config, fixedRates)
+    const active = await findActiveExchange(signer, config, usableRates)
 
     // No *active* exchange is not fixed-rate pricing: fall through, because a dispenser
     // may well be live. Reporting 'fixed' on the strength of a deactivated exchange
@@ -161,9 +180,18 @@ export async function getPricingInfo(
       }
   }
 
-  if (dispensers?.length) {
-    const dispenserAddress = pickDispenser(dispensers, config)
+  const listedDispensers = (dispensers ?? []).filter(
+    (row): row is string => typeof row === 'string' && isAddress(row)
+  )
+  const dispensersKnown = knownDispensers(chainConfig, chain)
+  const dispenserAddress = pickDispenser(
+    listedDispensers,
+    dispensersKnown,
+    config
+  )
 
+  // Entries that are not addresses leave the config's dispenser as the fallback.
+  if (dispenserAddress || (dispensers?.length && !listedDispensers.length))
     return {
       schema: 'free',
       templateId: Number(templateId),
@@ -171,7 +199,25 @@ export async function getPricingInfo(
       ...(dispenserAddress ? { dispenserAddress } : {}),
       publishMarketFee
     }
-  }
+
+  const foreign = [
+    ...new Set([
+      ...(fixedRates ?? []).flatMap((row) => {
+        const address = extractExchangeAddress(row)
+        return address && !isKnown(address, exchanges)
+          ? [`exchange contract ${address}`]
+          : []
+      }),
+      ...listedDispensers
+        .filter((address) => !isKnown(address, dispensersKnown))
+        .map((address) => `dispenser ${getAddress(address)}`)
+    ])
+  ]
+
+  if (foreign.length)
+    throw new Error(
+      `Datatoken ${datatokenAddress} has no usable pricing. It lists pricing on contracts that are not this chain's: ${foreign.join(', ')}. Nautilus uses only the FixedPrice, FixedPriceEnterprise and Dispenser contracts of Ocean's address data and the config's fixedRateExchangeAddress and dispenserAddress. For a custom deployment, set those in the config.`
+    )
 
   return {
     schema: 'none',
@@ -248,7 +294,7 @@ export function hasReusableOrder(initialize: { validOrder?: string }): boolean {
   return Boolean(initialize?.validOrder)
 }
 
-/** `pricing.exchangeAddress`, else `config.fixedRateExchangeAddress`; throws when neither is set. */
+/** `pricing.exchangeAddress`, else the config's; throws when neither is set or the contract is unknown. */
 export function exchangeAddressOf(
   pricing: PricingInfo,
   config: Config
@@ -260,10 +306,15 @@ export function exchangeAddressOf(
       `Fixed-rate exchange ${pricing.exchangeId} of datatoken ${pricing.datatokenAddress} has no contract address: the datatoken did not name one, and the chain config has no fixedRateExchangeAddress, so it cannot be priced or ordered.`
     )
 
+  if (!isKnown(address, knownExchanges(config)))
+    throw new Error(
+      `Fixed-rate exchange ${pricing.exchangeId} of datatoken ${pricing.datatokenAddress} is on contract ${address}, which is not this chain's FixedPrice, FixedPriceEnterprise or the config's fixedRateExchangeAddress. Nautilus does not trade on it. For a custom deployment, set fixedRateExchangeAddress in the config.`
+    )
+
   return address
 }
 
-/** `pricing.dispenserAddress`, else `config.dispenserAddress`; throws when neither is set. */
+/** `pricing.dispenserAddress`, else the config's; throws when neither is set or the contract is unknown. */
 export function dispenserAddressOf(
   pricing: PricingInfo,
   config: Config
@@ -275,24 +326,33 @@ export function dispenserAddressOf(
       `Datatoken ${pricing.datatokenAddress} names no dispenser contract, and the chain config has no dispenserAddress, so it cannot be ordered.`
     )
 
+  if (!isKnown(address, knownDispensers(config)))
+    throw new Error(
+      `Datatoken ${pricing.datatokenAddress} names dispenser ${address}, which is not this chain's Dispenser or the config's dispenserAddress. Nautilus does not order from it. For a custom deployment, set dispenserAddress in the config.`
+    )
+
   return address
 }
 
-/** The config's dispenser if the datatoken is registered on it, else the first listed one. */
-function pickDispenser(rows: unknown[], config?: Config): string | undefined {
-  const addresses = rows
-    .filter((row): row is string => typeof row === 'string' && isAddress(row))
-    .map((row) => getAddress(row))
+/** An entry naming no contract counts as known; it falls back to the config's. */
+function isKnown(address: string | undefined, known: string[]): boolean {
+  return !address || known.some((entry) => sameAddress(entry, address))
+}
 
-  const configured = config?.dispenserAddress
-  const preferred =
-    configured && isAddress(configured)
-      ? addresses.find(
-          (address) => address.toLowerCase() === configured.toLowerCase()
-        )
-      : undefined
+/** The config's dispenser if the datatoken is registered on it, else the first known one. */
+function pickDispenser(
+  addresses: string[],
+  known: string[],
+  config?: Config
+): string | undefined {
+  const usable = addresses
+    .filter((address) => isKnown(address, known))
+    .map((address) => getAddress(address))
 
-  return preferred ?? addresses[0]
+  return (
+    usable.find((address) => sameAddress(address, config?.dispenserAddress)) ??
+    usable[0]
+  )
 }
 
 /**

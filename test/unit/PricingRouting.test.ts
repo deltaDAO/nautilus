@@ -62,6 +62,11 @@ const PUBLISH_MARKET = '0x5555555555555555555555555555555555555555'
 const CONSUME_MARKET = '0x6666666666666666666666666666666666666666'
 const CONSUMER = '0x7777777777777777777777777777777777777777'
 const FEE_TOKEN = '0x8888888888888888888888888888888888888888'
+/** From ocean.js's address data, for `chainConfig.chainId`. */
+const PONTUSX_DEVNET_FIXED_PRICE = '0x8372715D834d286c9aECE1AcD51Da5755B32D505'
+const PONTUSX_DEVNET_DISPENSER = '0x5461b629E01f72E0A468931A36e039Eea394f9eA'
+/** Neither the chain's nor the config's. */
+const FOREIGN = '0x9999999999999999999999999999999999999999'
 
 const signer = {
   getAddress: async () => CONSUMER
@@ -666,8 +671,9 @@ describe('publish-market fee approval', () => {
 })
 
 describe('an exchange on another contract than the config names', () => {
-  // e.g. `FixedPriceEnterprise` beside the plain `FixedPrice`; the id is unknown on the other.
-  const OWN_CONTRACT = '0x9999999999999999999999999999999999999999'
+  // The chain's own `FixedPrice` beside a custom `fixedRateExchangeAddress` in the config; the
+  // id is unknown on the other.
+  const OWN_CONTRACT = PONTUSX_DEVNET_FIXED_PRICE
   const ZERO_EXCHANGE = {
     active: false,
     baseToken: ZERO_ADDRESS,
@@ -730,15 +736,14 @@ describe('an exchange on another contract than the config names', () => {
   })
 
   it('reports a lowercase contractAddress checksummed', async () => {
-    const MIXED_CASE = '0xaAaAaAaaAaAaAaaAaAAAAAAAAaaaAaAaAaaAaaAa'
     mockContracts(
-      [{ contractAddress: MIXED_CASE.toLowerCase(), id: '0xlive' }],
-      { [MIXED_CASE.toLowerCase()]: { '0xlive': exchange() } }
+      [{ contractAddress: OWN_CONTRACT.toLowerCase(), id: '0xlive' }],
+      { [OWN_CONTRACT.toLowerCase()]: { '0xlive': exchange() } }
     )
 
     const pricing = await getPricingInfo(signer, DATATOKEN, chainConfig)
 
-    expect(pricing.exchangeAddress).to.equal(MIXED_CASE)
+    expect(pricing.exchangeAddress).to.equal(OWN_CONTRACT)
   })
 
   it('reads tuple-shaped entries (contractAddress first, id second)', async () => {
@@ -856,7 +861,7 @@ describe('an exchange on another contract than the config names', () => {
 })
 
 describe('a dispenser other than the config names', () => {
-  const OWN_DISPENSER = '0x9999999999999999999999999999999999999999'
+  const OWN_DISPENSER = PONTUSX_DEVNET_DISPENSER
 
   function mockDispensers(dispensers: unknown[]) {
     constructs(vi.mocked(Datatoken), {
@@ -918,5 +923,180 @@ describe('a dispenser other than the config names', () => {
     })
 
     expect(buyFromDispenserAndOrder.mock.calls[0][2]).to.equal(OWN_DISPENSER)
+  })
+})
+
+describe('pricing on contracts that are neither the chain’s nor the config’s', () => {
+  function mockDatatoken(params: {
+    fixedRates?: unknown[]
+    dispensers?: unknown[]
+    exchanges?: Record<string, Record<string, unknown>>
+  }) {
+    constructs(vi.mocked(Datatoken), {
+      getId: async () => 2,
+      getFixedRates: async () => params.fixedRates ?? [],
+      getDispensers: async () => params.dispensers ?? [],
+      getPublishingMarketFee: async () => publishMarketFee
+    })
+
+    const builtFor: string[] = []
+    vi.mocked(FixedRateExchange).mockImplementation(function (
+      this: void,
+      address: string
+    ) {
+      builtFor.push(address)
+      const own = params.exchanges?.[address.toLowerCase()] ?? {}
+
+      return {
+        getExchange: async (id: string) =>
+          own[id] ?? exchange({ active: false })
+      } as never
+    } as never)
+
+    return builtFor
+  }
+
+  it('skips a foreign exchange and uses the next usable one', async () => {
+    const builtFor = mockDatatoken({
+      fixedRates: [
+        { contractAddress: FOREIGN, id: '0xforeign' },
+        { contractAddress: PONTUSX_DEVNET_FIXED_PRICE, id: '0xlive' }
+      ],
+      exchanges: {
+        [FOREIGN.toLowerCase()]: { '0xforeign': exchange() },
+        [PONTUSX_DEVNET_FIXED_PRICE.toLowerCase()]: { '0xlive': exchange() }
+      }
+    })
+
+    const pricing = await getPricingInfo(signer, DATATOKEN, chainConfig)
+
+    expect(pricing.exchangeId).to.equal('0xlive')
+    expect(pricing.exchangeAddress).to.equal(PONTUSX_DEVNET_FIXED_PRICE)
+    expect(builtFor).to.not.include(FOREIGN)
+  })
+
+  it('accepts the config’s own fixedRateExchangeAddress (a custom deployment)', async () => {
+    mockDatatoken({
+      fixedRates: [
+        { contractAddress: chainConfig.fixedRateExchangeAddress, id: '0xlive' }
+      ],
+      exchanges: {
+        [(chainConfig.fixedRateExchangeAddress as string).toLowerCase()]: {
+          '0xlive': exchange()
+        }
+      }
+    })
+
+    const pricing = await getPricingInfo(signer, DATATOKEN, chainConfig)
+
+    expect(pricing.exchangeAddress).to.equal(
+      chainConfig.fixedRateExchangeAddress
+    )
+  })
+
+  it('skips a foreign exchange in favour of a usable dispenser', async () => {
+    const builtFor = mockDatatoken({
+      fixedRates: [{ contractAddress: FOREIGN, id: '0xforeign' }],
+      dispensers: [PONTUSX_DEVNET_DISPENSER],
+      exchanges: { [FOREIGN.toLowerCase()]: { '0xforeign': exchange() } }
+    })
+
+    const pricing = await getPricingInfo(signer, DATATOKEN, chainConfig)
+
+    expect(pricing.schema).to.equal('free')
+    expect(pricing.dispenserAddress).to.equal(PONTUSX_DEVNET_DISPENSER)
+    expect(builtFor).to.deep.equal([])
+  })
+
+  it('skips a foreign dispenser', async () => {
+    mockDatatoken({ dispensers: [FOREIGN, chainConfig.dispenserAddress] })
+
+    const pricing = await getPricingInfo(signer, DATATOKEN, chainConfig)
+
+    expect(pricing.dispenserAddress).to.equal(chainConfig.dispenserAddress)
+  })
+
+  it('says so when only foreign pricing is left', async () => {
+    mockDatatoken({
+      fixedRates: [{ contractAddress: FOREIGN, id: '0xforeign' }],
+      dispensers: [FOREIGN],
+      exchanges: { [FOREIGN.toLowerCase()]: { '0xforeign': exchange() } }
+    })
+
+    await expectThrowsAsync(
+      () => getPricingInfo(signer, DATATOKEN, chainConfig),
+      new RegExp(
+        `no usable pricing.*exchange contract ${FOREIGN}, dispenser ${FOREIGN}.*set those in the config`,
+        'i'
+      )
+    )
+  })
+
+  it('says so without a config too', async () => {
+    mockDatatoken({
+      fixedRates: [{ contractAddress: FOREIGN, id: '0xforeign' }]
+    })
+    const withNetwork = {
+      ...signer,
+      provider: { getNetwork: async () => ({ chainId: 32456n }) }
+    } as unknown as Signer
+
+    await expectThrowsAsync(
+      () => getPricingInfo(withNetwork, DATATOKEN),
+      /no usable pricing/i
+    )
+  })
+
+  it('refuses to order on a foreign exchange named by the caller’s pricing', async () => {
+    const pricing: PricingInfo = {
+      schema: 'fixed',
+      templateId: 1,
+      datatokenAddress: DATATOKEN,
+      exchangeId: '0xforeign',
+      exchangeAddress: FOREIGN,
+      baseTokenAddress: BASE_TOKEN,
+      baseTokenDecimals: 18,
+      publishMarketFee
+    }
+
+    await expectThrowsAsync(
+      () =>
+        order({
+          signer,
+          config: chainConfig,
+          pricing,
+          price: { total: '1' } as OrderPrice,
+          serviceIndex: 0,
+          providerFees: signedProviderFee({ providerFeeAmount: '0' }),
+          consumer: CONSUMER
+        }),
+      new RegExp(`on contract ${FOREIGN}, which is not this chain's`)
+    )
+    expect(vi.mocked(approve)).not.toHaveBeenCalled()
+    expect(vi.mocked(approveWei)).not.toHaveBeenCalled()
+  })
+
+  it('refuses to order from a foreign dispenser named by the caller’s pricing', async () => {
+    const pricing: PricingInfo = {
+      schema: 'free',
+      templateId: 1,
+      datatokenAddress: DATATOKEN,
+      dispenserAddress: FOREIGN,
+      publishMarketFee
+    }
+
+    await expectThrowsAsync(
+      () =>
+        order({
+          signer,
+          config: chainConfig,
+          pricing,
+          price: { total: '0' } as OrderPrice,
+          serviceIndex: 0,
+          providerFees: signedProviderFee({ providerFeeAmount: '0' }),
+          consumer: CONSUMER
+        }),
+      new RegExp(`dispenser ${FOREIGN}, which is not this chain's Dispenser`)
+    )
   })
 })

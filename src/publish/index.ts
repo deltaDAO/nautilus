@@ -16,6 +16,7 @@ import {
   Datatoken,
   type DatatokenCreateParams,
   type DispenserCreationParams,
+  EnterpriseFeeCollectorContract,
   type FreCreationParams,
   getEventFromTx,
   Nft,
@@ -47,6 +48,12 @@ import { redactPointer } from '../remote/redact.js'
 import type { DdoSigner } from '../signing/vc.js'
 import { METADATA_EVENT_TOPICS } from '../utils/contracts.js'
 import { errorMessage } from '../utils/http.js'
+import {
+  getChainContracts,
+  knownDispensers,
+  knownExchanges,
+  sameAddress
+} from '../utils/index.js'
 import {
   guardOf,
   NonceGuardError,
@@ -315,6 +322,90 @@ export async function createPricingForDatatoken(params: {
   }
 
   return confirmTransaction('createPricing', response, signer, datatokenAddress)
+}
+
+/** Refuses new pricing that nautilus could not read or sell from, before any transaction. */
+export async function assertPricingUsable(params: {
+  signer: Signer
+  chainConfig: Config
+  services: NautilusService<ServiceTypes, FileTypes>[]
+}): Promise<void> {
+  const { signer, chainConfig, services } = params
+  const chain = getChainContracts(Number(chainConfig.chainId))
+  const checked = new Map<string, Promise<boolean>>()
+
+  for (const service of services) {
+    const name = service.name || service.id
+    const pricing = service.pricing
+
+    if (pricing?.type === 'free') {
+      const dispenser =
+        (pricing.dispenserParams as { dispenserAddress?: string } | undefined)
+          ?.dispenserAddress ?? chainConfig.dispenserAddress
+
+      if (
+        dispenser &&
+        !knownDispensers(chainConfig, chain).some((known) =>
+          sameAddress(known, dispenser)
+        )
+      )
+        throw new Error(
+          `Service ${name} would get its dispenser on ${dispenser}, which is not this chain's Dispenser or the config's dispenserAddress. nautilus could not order from it. Nothing was sent. For a custom deployment, set dispenserAddress in the config.`
+        )
+      continue
+    }
+
+    const fre = pricing?.type === 'fixed' && pricing.freCreationParams
+    if (!fre) continue
+
+    if (
+      !knownExchanges(chainConfig, chain).some((known) =>
+        sameAddress(known, fre.fixedRateAddress)
+      )
+    )
+      throw new Error(
+        `Service ${name} would get its exchange on ${fre.fixedRateAddress}, which is not this chain's FixedPrice, FixedPriceEnterprise or the config's fixedRateExchangeAddress. nautilus could not price or order it. Nothing was sent. For a custom deployment, set fixedRateExchangeAddress in the config.`
+      )
+
+    if (!sameAddress(fre.fixedRateAddress, chain.fixedPriceEnterprise)) continue
+
+    const token = fre.baseTokenAddress
+    const fixedPrice = chain.fixedPrice
+      ? `the chain's FixedPrice (${chain.fixedPrice})`
+      : undefined
+
+    if (!chain.enterpriseFeeCollector)
+      throw new Error(
+        `Service ${name} is priced on FixedPriceEnterprise ${fre.fixedRateAddress}, but Ocean's address data lists no EnterpriseFeeCollector for chain ${chainConfig.chainId}, so base token ${token} cannot be checked. Nothing was sent. Use another fixedRateAddress${fixedPrice ? `, such as ${fixedPrice}` : ''}.`
+      )
+
+    const key = token.toLowerCase()
+    let allowed = checked.get(key)
+
+    if (!allowed) {
+      allowed = new EnterpriseFeeCollectorContract(
+        chain.enterpriseFeeCollector,
+        signer,
+        chainConfig.chainId,
+        chainConfig
+      ).isTokenAllowed(token)
+      checked.set(key, allowed)
+    }
+
+    let result: boolean
+    try {
+      result = await allowed
+    } catch (error) {
+      throw new Error(
+        `Could not read whether EnterpriseFeeCollector ${chain.enterpriseFeeCollector} allows base token ${token} for service ${name}: ${endSentence(errorMessage(error))} Nothing was sent.`
+      )
+    }
+
+    if (!result)
+      throw new Error(
+        `Service ${name} is priced in base token ${token} on FixedPriceEnterprise ${fre.fixedRateAddress}, but its EnterpriseFeeCollector (${chain.enterpriseFeeCollector}) does not allow that token. The exchange would be created, but every purchase would revert. Nothing was sent. Use a base token the collector allows${fixedPrice ? ` or ${fixedPrice} as fixedRateAddress` : ''}.`
+      )
+  }
 }
 
 /**

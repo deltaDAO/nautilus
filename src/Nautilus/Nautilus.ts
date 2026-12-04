@@ -93,6 +93,7 @@ import {
 } from '../publish/envelope.js'
 import {
   assertNftPermissions,
+  assertPricingUsable,
   createDatatokenForService,
   createNftWithService,
   createPricingForDatatoken,
@@ -927,6 +928,11 @@ export class Nautilus {
 
     await resolvePublisherTrustedAlgorithms(this.node, services)
     await this.assertServicesPublishable(services)
+    await assertPricingUsable({
+      signer: this.signer,
+      chainConfig: this.config,
+      services
+    })
     const preflight = await this.assertValidBeforeSpend({
       ddoSigner,
       asset,
@@ -1105,6 +1111,13 @@ export class Nautilus {
 
       await resolvePublisherTrustedAlgorithms(this.node, services)
       await this.assertServicesPublishable(services)
+      await assertPricingUsable({
+        signer: this.signer,
+        chainConfig: this.config,
+        services: plan
+          .filter((step) => !step.datatokenAddress || step.price)
+          .map((step) => step.service)
+      })
       const preflight = await this.assertValidBeforeSpend({
         ddoSigner,
         asset,
@@ -1464,6 +1477,11 @@ export class Nautilus {
 
       await resolvePublisherTrustedAlgorithms(this.node, asset.ddo.services)
       await this.assertServicesPublishable(asset.ddo.services)
+      await assertPricingUsable({
+        signer: this.signer,
+        chainConfig: this.config,
+        services: priced
+      })
       // The NFT is real on an edit; only the datatokens of newly priced services are not.
       const preflight = await this.assertValidBeforeSpend({
         ddoSigner,

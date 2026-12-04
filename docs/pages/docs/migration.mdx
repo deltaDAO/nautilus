@@ -35,6 +35,13 @@ The two contracts charge different protocol fees. On `FixedPriceEnterprise`, its
 `EnterpriseFeeCollector` sets the fee per base token. On OP Sepolia with devEURAU, one
 datatoken at rate 1 costs 1.019 on `FixedPriceEnterprise` and 1.002 on `FixedPrice`.
 
+`FixedPriceEnterprise` also sells only for base tokens its `EnterpriseFeeCollector` allows.
+Creating the exchange works in any base token, but every purchase in another one reverts.
+On Ethereum mainnet and Optimism the collector allows native USDC but not OCEAN or WETH. On
+Sepolia and OP Sepolia it allows OCEAN. `publish()`, `completePublish()` and `edit()` now check
+the base token before any transaction. They refuse one the collector does not allow and name
+it. Price in an allowed token, or pass the plain `FixedPrice` as `fixedRateAddress`.
+
 ```ts
 import { ConfigHelper } from '@oceanprotocol/lib'
 
@@ -49,6 +56,13 @@ const nautilus = await Nautilus.create(signer, {
 than its service's `fixedRateAddress`. It also refuses one whose dispenser is not the config's
 `dispenserAddress`. Both count as a pricing difference, like any other.
 
+This affects a publish you started under 2.0.0-beta.5 and resume now. Under beta.5, a service
+whose `fixedRateAddress` came from the config got its exchange on the plain `FixedPrice`. The
+config now names `FixedPriceEnterprise`, so `completePublish()` refuses that datatoken with
+"the exchange contract is `<FixedPrice>`, the service wants `<FixedPriceEnterprise>`". To
+resume, set the service's `fixedRateAddress` to the chain's plain `FixedPrice`, the contract
+the datatoken lists. The snippet above reads it from `ConfigHelper`.
+
 Existing exchanges need no change. `getPricingInfo()` reads each exchange on the contract its
 datatoken lists, and returns that contract as `PricingInfo.exchangeAddress`.
 `getOrderPrice()`, `order()`, `editPrice()` and `completePublish()` use it, whatever contract
@@ -58,6 +72,12 @@ showed as unpriced (or free, with a dispenser) and could not be ordered or repri
 Free datatokens work the same way. `PricingInfo.dispenserAddress` is the dispenser the
 datatoken is registered on, and `order()` and `completePublish()` use it.
 `config.dispenserAddress` and its default are unchanged. New dispensers are created on it.
+
+nautilus now uses only the chain's `FixedPrice`, `FixedPriceEnterprise` and `Dispenser` from
+Ocean's address data, and the config's `fixedRateExchangeAddress` and `dispenserAddress`.
+`getPricingInfo()` skips pricing on any other contract, and `order()` refuses it. `publish()`,
+`completePublish()` and `edit()` refuse new pricing on any other contract before any
+transaction. For a custom deployment, set both addresses in the config.
 
 ## Upgrading to 2.0.0-beta.4
 

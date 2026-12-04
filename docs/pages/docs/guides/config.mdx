@@ -257,6 +257,18 @@ contract its datatoken lists. `FixedPriceEnterprise` charges the protocol fee th
 `EnterpriseFeeCollector` sets per base token. On OP Sepolia with devEURAU that is 1.9%,
 against 0.2% on `FixedPrice`.
 
+`FixedPriceEnterprise` also sells only for base tokens its `EnterpriseFeeCollector` allows.
+Creating the exchange works in any base token, but every purchase in another one reverts. On
+Ethereum mainnet and Optimism the collector allows native USDC but not OCEAN or WETH. On
+Sepolia and OP Sepolia it allows OCEAN. `publish()`, `completePublish()` and `edit()` check the
+base token before any transaction and refuse one the collector does not allow. Price in an
+allowed token, or pass the plain `FixedPrice` as `fixedRateAddress`.
+
+nautilus uses only the chain's `FixedPrice`, `FixedPriceEnterprise` and `Dispenser` from Ocean's
+address data, and the `fixedRateExchangeAddress` and `dispenserAddress` you pass. It skips
+existing pricing on any other contract and refuses to create new pricing there. With an `ADDRESS_FILE`, `FixedPriceEnterprise` counts only if
+the file's entry for the chain lists the same `FixedPrice` as `ConfigHelper`.
+
 `Nautilus.create` validates `nftFactoryAddress`, `fixedRateExchangeAddress` and
 `dispenserAddress` up front, so a missing one fails immediately with a message naming it —
 rather than halfway through a publish.

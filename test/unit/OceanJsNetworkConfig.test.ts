@@ -52,8 +52,8 @@ const DISPENSER = '0x2222222222222222222222222222222222222222'
 const DATATOKEN = '0x3333333333333333333333333333333333333333'
 const BASE_TOKEN = '0x4444444444444444444444444444444444444444'
 const CONSUMER = '0x7777777777777777777777777777777777777777'
-/** A fixed-rate exchange contract other than the config's. */
-const OTHER_EXCHANGE = '0x9999999999999999999999999999999999999999'
+/** The chain's own `FixedPrice` (ocean.js's address data), not the config's. */
+const OTHER_EXCHANGE = '0x8372715D834d286c9aECE1AcD51Da5755B32D505'
 
 const signer = { getAddress: async () => CONSUMER } as unknown as Signer
 
@@ -315,11 +315,16 @@ describe('ocean.js contracts get the chain\'s config (no "No config found")', ()
       provider: { getNetwork: async () => ({ chainId: 32456n }) }
     } as unknown as Signer
 
+    // Without a config, only the chain's own contracts count.
+    vi.spyOn(Datatoken.prototype, 'getFixedRates').mockResolvedValue([
+      { contractAddress: OTHER_EXCHANGE, id: '0xlive' }
+    ])
+
     const info = await getPricingInfo(withChain, DATATOKEN)
 
     // Without a config, the fixed rates are reported as read.
     expect(info.schema).to.equal('fixed')
-    expect(info.exchangeAddress).to.equal(EXCHANGE)
+    expect(info.exchangeAddress).to.equal(OTHER_EXCHANGE)
     expect(errors.filter((text) => NO_CONFIG.test(text))).to.deep.equal([])
     const [datatoken] = built.filter((entry) => entry.name === 'Datatoken')
     expect(datatoken.config).to.deep.equal({ chainId: 32456 })
