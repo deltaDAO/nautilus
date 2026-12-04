@@ -63,11 +63,12 @@ Overrides merged over `ConfigHelper`'s defaults. `chainId`, if you pass it, must
 chain the signer's provider is on.
 
 `config.escrow`, when you pass it, is the only escrow contract paid
-[`compute`](/docs/api/nautilus/compute#escrow-contract) funds. Leave it out to fund the
-chain's **`EnterpriseEscrow`** from Ocean's address data (its `Escrow` where the data lists
-no `EnterpriseEscrow`). The `escrow` `ConfigHelper` fills in is the plain `Escrow` and does
-not count as your choice; spreading `ConfigHelper`'s config into `config` would make it
-one, so leave its `escrow` out. On Pontus-X devnet, whose address data lists no escrow, set
+[`compute`](/docs/api/nautilus/compute#escrow-contract) funds. Leave it out and nautilus
+funds the contract the node names, if it is the chain's **`EnterpriseEscrow`** from Ocean's
+address data (its `Escrow` where the data lists no `EnterpriseEscrow`) or, on some chains,
+its Escrow v1 contract. `ConfigHelper` fills in `escrow` with the plain `Escrow`, and that
+value does not count as your choice. Spreading `ConfigHelper`'s config into `config` would
+make it one, so leave its `escrow` out. On Pontus-X devnet and testnet, whose address data lists no escrow, set
 the chain's EnterpriseEscrow contract here.
 
 One `oceanNodeUri` now replaces v1's `metadataCacheUri` and `providerUri` — a single
@@ -404,17 +405,21 @@ The default ceiling on what one [`compute`](/docs/api/nautilus/compute) job may 
 escrow, per payment token, in the token's smallest unit. A call that sets
 `maxEscrowPayment` or `confirmEscrowPayment` does not use it.
 
-nautilus funds exactly one escrow contract, whatever contract the node names:
+nautilus funds the escrow contract the node names only if it accepts that contract for the
+chain:
 
 1. `config.escrow`, when you set it: that contract, and no other;
 2. otherwise the chain's **`EnterpriseEscrow`** in Ocean's address data (ocean.js's bundled
    addresses, or the file `ADDRESS_FILE` names), the contract ocean-node 4.2.0 uses where
-   the address data has one (OP Sepolia among them);
-3. otherwise the chain's `Escrow`.
+   the address data has one (OP Sepolia among them), else the chain's `Escrow`;
+3. alongside 2, with ocean.js's bundled addresses, the chain's Escrow v1 contract on
+   Ethereum mainnet, Optimism, Base, Sepolia and OP Sepolia. ocean-node on
+   `@oceanprotocol/contracts` 2.9.0 quotes this one.
 
-On a chain with neither (Pontus-X devnet among them), set the chain's EnterpriseEscrow
-contract as `config.escrow`, or paid compute is refused. See
-[Escrow contract](/docs/api/nautilus/compute#escrow-contract).
+On a chain with no escrow in the address data (Pontus-X devnet and testnet among them),
+set the chain's EnterpriseEscrow contract as `config.escrow`. Without it, nautilus refuses
+paid compute.
+See [Escrow contract](/docs/api/nautilus/compute#escrow-contract).
 
 ##### confirmEscrowPayment
 
@@ -424,8 +429,8 @@ The default confirmation for an escrow payment `maxEscrowPayment` does not cover
 that sets `maxEscrowPayment` or `confirmEscrowPayment` does not use it. See
 [`compute`](/docs/api/nautilus/compute#confirmescrowpayment-optional).
 
-Paid compute jobs of one instance that share a chain, payer, payment token and environment
-account fund escrow and start one at a time, so concurrent jobs do not overwrite each
+Paid compute jobs of one instance that share a chain, escrow contract, payer, payment token
+and environment account fund escrow and start one at a time, so concurrent jobs do not overwrite each
 other's escrow authorisation. Jobs from another instance or process are not covered; see
 [Concurrent jobs](/docs/api/nautilus/compute#concurrent-jobs).
 

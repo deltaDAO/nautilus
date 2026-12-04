@@ -13,7 +13,7 @@
  * Everything here is read-only: no RPC call, no transaction.
  */
 import { getAddress, isAddress } from 'ethers'
-import type { EscrowPin } from '../compute/escrow.js'
+import { acceptedEscrows, type EscrowPin } from '../compute/escrow.js'
 import { chargedProviderFee, type ProviderFeeLike } from './providerFee.js'
 
 /** An amount of one ERC20 token, in the token's smallest unit (wei for 18 decimals). */
@@ -46,9 +46,10 @@ export interface ProviderFeeQuote {
 /** The escrow payment `compute()` would fund, as passed to `confirmEscrowPayment`. */
 export interface EscrowPaymentQuote {
   /**
-   * The escrow contract, checksummed. Always the one pinned for the chain: the contract the
-   * caller set as `config.escrow`, else the chain's `EnterpriseEscrow` in Ocean's address
-   * data, else its `Escrow`.
+   * The escrow contract, checksummed: the one the node named, always one the chain's pin
+   * accepts. That is the contract the caller set as `config.escrow`; without one, the
+   * chain's `EnterpriseEscrow` in Ocean's address data (else its `Escrow`) or the chain's
+   * Escrow v1 contract that ocean-node on `@oceanprotocol/contracts` 2.9.0 uses.
    */
   escrowAddress: string
   /** The payment token, checksummed. */
@@ -88,9 +89,10 @@ export interface ProviderFeeLimits {
  * How much a compute job may deposit and authorise in escrow without asking.
  *
  * Without either option, a paid job is refused with an `EscrowPaymentNotAllowedError`
- * before anything is approved or sent. Neither option can allow an escrow contract other
- * than the one pinned for the chain: the contract the caller set as `config.escrow`, else
- * the chain's `EnterpriseEscrow` in Ocean's address data, else its `Escrow`.
+ * before anything is approved or sent. Neither option can allow an escrow contract the
+ * chain's pin does not accept: the contract the caller set as `config.escrow`; without one,
+ * the chain's `EnterpriseEscrow` in Ocean's address data (else its `Escrow`), or the
+ * chain's Escrow v1 contract that ocean-node on `@oceanprotocol/contracts` 2.9.0 uses.
  */
 export interface EscrowPaymentLimits {
   /**
@@ -152,7 +154,7 @@ export type EscrowPaymentRefusal =
    * lists no `EnterpriseEscrow` or `Escrow` for it.
    */
   | 'unknown-escrow'
-  /** The node named an escrow contract other than the one pinned for the chain. */
+  /** The node named an escrow contract the chain's pin does not accept. */
   | 'escrow-address'
   /** The quote is for another chain, token or payee than this job, or is malformed. */
   | 'mismatch'
@@ -357,14 +359,14 @@ export async function assertEscrowPaymentAllowed(
  * refused, and a zero amount returns `undefined` before anything else is looked at, so a
  * free environment's quote (`{ amount: 0 }`, with or without an escrow address) funds
  * nothing and is never refused. For any other amount, throws an
- * `EscrowPaymentNotAllowedError` when no contract is pinned, the quote names another
- * contract than the pinned one, the chain, token or payee differ from the job's, or
+ * `EscrowPaymentNotAllowedError` when no contract is pinned, the quote names a contract
+ * the pin does not accept, the chain, token or payee differ from the job's, or
  * `minLockSeconds` is not an exact integer.
  */
 export function checkEscrowQuote(
   payment: unknown,
   expected: {
-    /** The escrow contract the job may fund, from `resolveEscrowPin`. */
+    /** The escrow contracts the job may fund, from `resolveEscrowPin`. */
     pin: EscrowPin
     chainId: number
     token: string
@@ -398,12 +400,28 @@ export function checkEscrowQuote(
       ? getAddress(quote.escrowAddress)
       : undefined
 
-  if (escrow !== pin.address)
+  const accepted = acceptedEscrows(pin)
+  const funded = accepted.find((entry) => entry.address === escrow)
+
+  if (!funded) {
+    const listed =
+      accepted.length === 1
+        ? `the only escrow contract funded on chain ${chainId} is ${accepted[0].address}, ${PIN_RULES[accepted[0].rule]}`
+        : `the only escrow contracts funded on chain ${chainId} are ${accepted
+            .map(
+              (entry, index) =>
+                `(${index + 1}) ${entry.address}, ${PIN_RULES[entry.rule]}`
+            )
+            .join('; ')}`
+
     throw new EscrowPaymentNotAllowedError(
       payment,
       'escrow-address',
-      `the node named escrow contract ${String(quote.escrowAddress)}, but the only escrow contract funded on chain ${chainId} is ${pin.address}, ${PIN_RULES[pin.rule]}.`
+      `the node named escrow contract ${String(quote.escrowAddress)}, but ${listed}.${
+        pin.rule === 'explicit' ? '' : ' Set config.escrow to choose another.'
+      }`
     )
+  }
 
   if (quote.chainId !== undefined && Number(quote.chainId) !== expected.chainId)
     throw mismatch(
@@ -437,7 +455,7 @@ export function checkEscrowQuote(
     )
 
   return {
-    escrowAddress: pin.address,
+    escrowAddress: funded.address,
     token: getAddress(expected.token),
     amount,
     payee: getAddress(expected.payee),
@@ -449,13 +467,20 @@ export function checkEscrowQuote(
 // #region helpers
 
 /** How each rule of `resolveEscrowPin` is named in a refusal. */
-const PIN_RULES: Record<Exclude<EscrowPin['rule'], 'none'>, string> = {
+const PIN_RULES: Record<
+  ReturnType<typeof acceptedEscrows>[number]['rule'],
+  string
+> = {
   explicit:
     "the contract set explicitly (rule: explicit; config.escrow in Nautilus.create, or escrow in compute()'s context)",
   'enterprise-escrow':
-    "the chain's EnterpriseEscrow in Ocean's address data (rule: EnterpriseEscrow from the address data; set config.escrow to choose another)",
+    "the chain's EnterpriseEscrow in Ocean's address data (rule: EnterpriseEscrow from the address data)",
   escrow:
-    "the chain's Escrow in Ocean's address data, which lists no EnterpriseEscrow for it (rule: Escrow fallback; set config.escrow to choose another)"
+    "the chain's Escrow in Ocean's address data, which lists no EnterpriseEscrow for it (rule: Escrow fallback)",
+  'v1-enterprise-escrow':
+    "the chain's Escrow v1 contract, the EnterpriseEscrow in @oceanprotocol/contracts 2.9.0's address data (rule: v1 EnterpriseEscrow)",
+  'v1-escrow':
+    "the chain's Escrow v1 contract, the Escrow in @oceanprotocol/contracts 2.9.0's address data, which lists no EnterpriseEscrow for it (rule: v1 Escrow fallback)"
 }
 
 /**

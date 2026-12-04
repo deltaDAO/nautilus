@@ -15,8 +15,9 @@ import { advertisedJobPrice, ceilingFromEnv } from './limits'
  *   - **Payment runs through an escrow contract.** The node quotes an amount, and nautilus
  *     deposits and authorises it before the job starts — only in the chain's
  *     `EnterpriseEscrow` contract from Ocean's address data (its `Escrow` where the data lists
- *     no `EnterpriseEscrow`), or in `ESCROW_ADDRESS` alone when set, and only up to the
- *     ceiling the caller allows (see `limits.ts`).
+ *     no `EnterpriseEscrow`) or, on some chains, its Escrow v1 contract, or in
+ *     `ESCROW_ADDRESS` alone when set, and only up to the ceiling the caller allows (see
+ *     `limits.ts`).
  *   - **All datasets travel in one array.** v1 had `dataset` plus `additionalDatasets`.
  *   - **Free compute exists**, with no order, no escrow and no payment token.
  *   - **`providerUri` is gone** from the status and result calls; they default to the node
@@ -127,8 +128,8 @@ export async function compute(
   const maxJobDuration = 3600
 
   // The most this job may lock in escrow. nautilus refuses, before anything is spent, a
-  // quote above it, or one naming another escrow contract than the chain's EnterpriseEscrow
-  // (or ESCROW_ADDRESS, when set).
+  // quote above it, or one naming an escrow contract it does not accept for the chain (see
+  // config.ts).
   const maxEscrowPayment =
     ceilingFromEnv('MAX_ESCROW_PAYMENT') ??
     (await advertisedJobPrice(nautilus, environment, resources, maxJobDuration))

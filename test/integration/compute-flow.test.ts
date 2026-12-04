@@ -174,10 +174,11 @@ describe('compute', () => {
         return
       }
 
-      // Escrow is funded only in the pinned contract: ESCROW_ADDRESS when set (the
+      // Escrow is funded only in a contract the pin accepts: ESCROW_ADDRESS when set (the
       // chain's EnterpriseEscrow), else the SDK default, the chain's EnterpriseEscrow in
       // Ocean's address data (ADDRESS_FILE, else ocean.js's bundled addresses), else its
-      // Escrow. Without one the job is refused before anything is spent.
+      // Escrow, or the chain's Escrow v1 contract. Without one the job is refused before
+      // anything is spent.
       const pin = resolveEscrowPin(chainId, process.env.ESCROW_ADDRESS)
       if (!pin.address) {
         console.log(
@@ -185,7 +186,12 @@ describe('compute', () => {
         )
         return
       }
-      console.log(`[compute] escrow pin: ${pin.address} (rule ${pin.rule})`)
+      const accepted = [pin.address, pin.legacy?.address]
+        .filter((address) => address !== undefined)
+        .map((address) => address.toLowerCase())
+      console.log(
+        `[compute] escrow pin: ${pin.address} (rule ${pin.rule})${pin.legacy ? `, also ${pin.legacy.address} (rule ${pin.legacy.rule})` : ''}`
+      )
 
       const result = await consumer.compute({
         dataset: { did: datasetDid },
@@ -195,9 +201,9 @@ describe('compute', () => {
 
       expect(result.jobs).to.be.an('array').and.not.empty
       expect(result.environment.id).to.equal(paid.id)
-      expect(
+      expect(accepted).to.include(
         String(result.initializeResults.payment?.escrowAddress).toLowerCase()
-      ).to.equal(pin.address.toLowerCase())
+      )
       // Both inputs had to be ordered, and each order id is recorded per
       // `<did>#<serviceId>` — the service is part of the key because one DID can back
       // two inputs (e.g. the algorithm doubling as a dataset).

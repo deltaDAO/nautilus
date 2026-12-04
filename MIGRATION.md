@@ -539,9 +539,12 @@ fee of a download or compute input (its token, its amount and who receives it) a
 escrow contract and amount of a paid compute job. nautilus used to approve and pay whatever
 the node quoted. It now pays a non-zero provider fee only within `maxProviderFee` or when
 `confirmProviderFees` returns `true`, funds escrow only within `maxEscrowPayment` or when
-`confirmEscrowPayment` returns `true`, and funds exactly one escrow contract: your
-`config.escrow` when you set it, else the chain's `EnterpriseEscrow` in Ocean's address
-data (ocean.js's bundled addresses, or `ADDRESS_FILE` when set), else its `Escrow`.
+`confirmEscrowPayment` returns `true`. It funds the escrow contract the node names only if
+it accepts that contract for the chain. With `config.escrow` set, it accepts that contract
+alone. Without it, it accepts the chain's `EnterpriseEscrow` in Ocean's address data
+(ocean.js's bundled addresses, or `ADDRESS_FILE` when set), else its `Escrow`. With
+ocean.js's bundled addresses it also accepts the chain's Escrow v1 contract on Ethereum
+mainnet, Optimism, Base, Sepolia and OP Sepolia.
 Otherwise `access()` and `compute()` throw a `ProviderFeeNotAllowedError` or an
 `EscrowPaymentNotAllowedError` before any approval, purchase, deposit or order. Zero fees
 and zero escrow payments need nothing (a zero escrow quote is not checked further, so it may
@@ -574,8 +577,8 @@ way.
 **Paid compute checks every input before it funds escrow, and serialises jobs per payer.**
 `compute()` reads and checks every input's pricing before the escrow approval, deposit or
 authorisation, so an input that cannot be ordered is refused with nothing spent. Within one
-`Nautilus` instance, paid jobs that share a chain, payer, payment token and environment
-account fund escrow, order and start one at a time, so concurrent `compute()` calls no
+`Nautilus` instance, paid jobs that share a chain, escrow contract, payer, payment token
+and environment account fund escrow, order and start one at a time, so concurrent `compute()` calls no
 longer overwrite each other's escrow authorisation. Jobs started from another instance or
 process with the same wallet are not serialised: run those one after the other.
 
@@ -1035,9 +1038,10 @@ Compute changed the most, because C2D v2 is a different model.
 - **Environments**: `nautilus.getComputeEnvironments()` lists them with their resources,
   limits and per-chain fees. `resources` and `paymentToken` default from the environment.
 - **Escrow**: paid jobs lock funds in an escrow contract. nautilus funds and authorises
-  it from what the node quotes, in exact amounts, only in the pinned contract (your
-  `config.escrow`, else the chain's `EnterpriseEscrow`, else its `Escrow`) and only within
-  `maxEscrowPayment` (or with `confirmEscrowPayment`).
+  it from what the node quotes, in exact amounts, and only within `maxEscrowPayment` (or
+  with `confirmEscrowPayment`). It funds only a contract it accepts for the chain. That is
+  your `config.escrow` when set. Otherwise it is the chain's `EnterpriseEscrow` (else its
+  `Escrow`) or, on some chains, its Escrow v1 contract.
 - **Free compute**: `nautilus.freeCompute({ dataset, algorithm })` — no order, no escrow, no
   payment token. Requires an environment exposing `free`.
 - **Output**: `ComputeOutput` is now `{ remoteStorage?, encryption? }`. The old
