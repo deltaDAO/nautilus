@@ -31,10 +31,12 @@ the amount the job locks in escrow. nautilus pays a non-zero provider fee only w
 [`maxProviderFee`](#maxproviderfee-optional) or with
 [`confirmProviderFees`](#confirmproviderfees-optional), and funds escrow only within
 [`maxEscrowPayment`](#maxescrowpayment-optional) or with
-[`confirmEscrowPayment`](#confirmescrowpayment-optional). It funds exactly one escrow
-contract, whatever contract the node names: the chain's **`EnterpriseEscrow`** by default,
-or the one you set as `config.escrow` (see [Escrow contract](#escrow-contract)). Each
-refusal is thrown before any approval, deposit or order. Set the ceilings once with
+[`confirmEscrowPayment`](#confirmescrowpayment-optional). It funds the escrow contract
+the node names only if it accepts that contract for the chain. By default that is the
+chain's **`EnterpriseEscrow`** or, on the chains listed under
+[Escrow contract](#escrow-contract), its Escrow v1 contract. With `config.escrow` set, it
+is that contract alone. nautilus throws each refusal before any approval, deposit or
+order. Set the ceilings once with
 [`Nautilus.create`](/docs/api/nautilus/create#maxproviderfee), or per call here.
 :::
 
@@ -83,17 +85,19 @@ What happens in order:
    - the inputs' non-zero provider fees, summed per token, against `maxProviderFee`, or
      `confirmProviderFees` asked once with all of them (`ProviderFeeNotAllowedError`);
    - the escrow quote: a quote of zero funds nothing and is not checked further, so a free
-     environment may leave its escrow address out. Otherwise its contract must be the
-     [pinned escrow contract](#escrow-contract) (your `config.escrow`, else the chain's
-     `EnterpriseEscrow`, else its `Escrow`), and its chain, token and payee the job's own
-     (`EscrowPaymentNotAllowedError`, which no callback overrides); its amount must be
+     environment may leave its escrow address out. Otherwise nautilus must
+     [accept](#escrow-contract) its contract for the chain, and its chain, token and payee
+     must be the job's own (`EscrowPaymentNotAllowedError`, which no callback overrides); its amount must be
      within `maxEscrowPayment`, or `confirmEscrowPayment` must return `true`
      (`EscrowPaymentNotAllowedError` again);
    - every input's order is planned: its pricing is read from chain, and pricing that
      cannot be ordered (no active exchange or dispenser, or a chain config without the
      contract it needs) throws, as does a `payer` other than the signer;
    - the wallet must hold what has to be deposited.
-5. Escrow is funded in exact amounts: nautilus approves the escrow contract for the
+5. nautilus reads which escrow generation the quoted contract is, with an ERC-165 check. If
+   that read fails for any reason other than a revert without revert data, it throws before
+   anything is sent.
+   Escrow is funded in exact amounts: nautilus approves the escrow contract for the
    shortfall only (what the job needs less what is already available in escrow), deposits
    it, and authorises the environment's account to lock the job's amount on top of its
    current locks. A standing allowance or authorisation that already covers the job is left
@@ -115,8 +119,8 @@ job can stay at `71` for up to that interval. Wait for `dateFinished` rather tha
 (see [`getComputeStatus`](/docs/api/nautilus/getComputeStatus) and
 [`getComputeResult`](/docs/api/nautilus/getComputeResult)).
 
-Steps 5 to 7, with the escrow reads they depend on, run one job at a time per chain, payer,
-payment token and environment account within one `Nautilus` instance (see
+Steps 5 to 7, with the escrow reads they depend on, run one job at a time per chain, escrow
+contract, payer, payment token and environment account within one `Nautilus` instance (see
 [Concurrent jobs](#concurrent-jobs)).
 
 ### Choosing an environment
@@ -316,7 +320,9 @@ pair, like the provider-fee options.
 
 ## Escrow contract
 
-nautilus funds exactly one escrow contract per chain, chosen without the node:
+nautilus funds the escrow contract the node names only if it accepts that contract for
+the chain. The accepted contracts come from your configuration and Ocean's address data,
+never from the node:
 
 1. **`config.escrow`**, when you pass it to [`Nautilus.create`](/docs/api/nautilus/create#config):
    that contract, and no other.
@@ -326,14 +332,24 @@ nautilus funds exactly one escrow contract per chain, chosen without the node:
    mainnet among the bundled chains, and the local stack.
 3. Otherwise the chain's `Escrow` in the address data, on a chain that lists no
    `EnterpriseEscrow`.
+4. Alongside 2 or 3, the chain's **Escrow v1** contract, when ocean.js uses the addresses
+   it ships (no `ADDRESS_FILE`). ocean-node on `@oceanprotocol/contracts` 2.9.0 quotes this
+   contract. It is the `EnterpriseEscrow` in that release's address data, else its
+   `Escrow`. This applies on Ethereum mainnet, Optimism, Base, Sepolia and OP Sepolia.
 
-A quote naming any other contract is refused with `EscrowPaymentNotAllowedError`
-(`'escrow-address'`), whose message names the expected contract and the rule that chose it.
-No callback overrides this.
+nautilus reads and writes each contract with the ABI of its generation. An ERC-165 check on
+chain tells v1 from v2. If that check fails for any reason other than a revert, such as an
+RPC error, `compute()` throws before anything is sent.
+
+nautilus refuses a quote naming any other contract with `EscrowPaymentNotAllowedError`
+(`'escrow-address'`). Its message lists the accepted contracts and the rule that chose
+each. No callback overrides this.
 
 On a chain whose address data lists neither (Pontus-X devnet, 32456), paid compute is
 refused (`'unknown-escrow'`) until you set the chain's **EnterpriseEscrow** contract as
-`config.escrow`. nautilus ships no Pontus-X escrow address; ask the network operator for it.
+`config.escrow`. Neither ocean.js nor contracts 2.9.0 list an escrow for Pontus-X devnet or
+testnet, so this applies on both. nautilus ships no Pontus-X escrow address; ask
+the network operator for it.
 
 :::note
 ocean.js's `ConfigHelper` fills `config.escrow` from the address data's plain `Escrow`.
@@ -352,11 +368,11 @@ amount already locked plus this job's, and the lock count one more than the curr
 Two jobs planned from the same reading would each authorise only their own amount, and the
 node would then refuse the second job's lock after its orders were paid.
 
-So each `Nautilus` instance runs paid jobs that share a chain, payer, payment token and
-environment account one at a time, from the escrow reads to `computeStart`. A job waits for
+So each `Nautilus` instance runs paid jobs that share a chain, escrow contract, payer,
+payment token and environment account one at a time, from the escrow reads to `computeStart`. A job waits for
 the previous one's lock before it reads escrow, so it plans from what that job left. The
 checks and the order planning in step 4 run before the job waits, and jobs for another
-environment, token or payer do not wait at all.
+escrow contract, environment, token or payer do not wait at all.
 
 This covers one instance. Jobs started by another `Nautilus` instance, another process or
 another machine with the same wallet are not serialised: run them one after the other, or
@@ -385,13 +401,15 @@ lock as `context.escrowLock`.
   - `'unknown-escrow'`: no escrow contract is pinned for the chain: no `config.escrow`, and
     no `EnterpriseEscrow` or `Escrow` in Ocean's address data. Set the chain's
     `EnterpriseEscrow` as `config: { escrow: '0x…' }` in `Nautilus.create`;
-  - `'escrow-address'`: the node named another contract than the pinned one;
+  - `'escrow-address'`: the node named a contract nautilus does not accept for the chain;
   - `'mismatch'`: the quote is for another chain, token or payee, or its amount is not an
     exact non-negative integer (a malformed amount is refused even without an escrow
     address);
   - `'no-limit'`, `'over-limit'` or `'declined'`: the amount was not allowed.
 - An `Error` when an input's pricing cannot be ordered, or the `payer` is not the signer.
 - An `Error` when the wallet cannot cover the deposit.
+- An `Error` when the ERC-165 check of the escrow contract fails for any reason other than
+  a revert.
 
 Not an `OrderCheckError`: that one is thrown by [`access`](/docs/api/nautilus/access#ordercheckerror)
 when its on-chain lookup of a previous order fails. `compute()` makes no such lookup.

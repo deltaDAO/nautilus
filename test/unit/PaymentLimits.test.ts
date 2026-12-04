@@ -3,10 +3,10 @@
  *
  * The node chooses the provider fee's token and amount, and the compute escrow's contract
  * and amount. These tests pin that nautilus pays a non-zero fee only within
- * `maxProviderFee` or with `confirmProviderFees`, funds only the escrow contract pinned for
- * the chain (the caller's explicit choice, else the chain's `EnterpriseEscrow` in Ocean's
- * address data, else its `Escrow`), and only within `maxEscrowPayment` or with
- * `confirmEscrowPayment`; that every
+ * `maxProviderFee` or with `confirmProviderFees`, funds only an escrow contract the chain's
+ * pin accepts (the caller's explicit choice; else the chain's `EnterpriseEscrow` in Ocean's
+ * address data, else its `Escrow`, or the chain's Escrow v1 contract), and only within
+ * `maxEscrowPayment` or with `confirmEscrowPayment`; that every
  * refusal comes before the first approval, deposit or order; and that the escrow is
  * approved, funded and authorised for exact amounts.
  *
@@ -63,17 +63,19 @@ import { expectThrowsAsync } from '../helpers.js'
 const escrow = {
   getUserFunds: vi.fn(),
   getAuthorizations: vi.fn(),
-  // ERC-165 probe for Escrow v2 (ocean.js 10); false: a v1 contract
-  isEscrowCore: vi.fn(),
+  // ERC-165 probe for Escrow v2's core interface; false or a revert without data: v1
+  supportsInterface: vi.fn(),
   isEscrowEnterprise: vi.fn(),
   isTokenAllowed: vi.fn(),
   previewFee: vi.fn(),
   contract: {
     getFunction: vi.fn((name: string) =>
-      Object.assign(vi.fn(), {
-        estimateGas: vi.fn(async () => 50_000n),
-        method: name
-      })
+      name === 'supportsInterface'
+        ? escrow.supportsInterface
+        : Object.assign(vi.fn(), {
+            estimateGas: vi.fn(async () => 50_000n),
+            method: name
+          })
     )
   }
 }
@@ -140,6 +142,20 @@ const ESCROW = '0x00000000000000000000000000000000000e5c40'
 const PAYEE = '0x00000000000000000000000000000000000000C0'
 const ATTACKER = '0xBAd0000000000000000000000000000000000Bad'
 
+const OP_SEPOLIA = 11155420
+const BASE = 8453
+// OP Sepolia's contracts in the address data ocean.js 10.1.0 ships (v2) and in
+// @oceanprotocol/contracts 2.9.0 (v1): literals on purpose, so a change fails here.
+const OP_SEPOLIA_ENTERPRISE_ESCROW = getAddress(
+  '0x1706DF1f2d93558D1d77bEd49ccdB8B88fAfC306'
+)
+const OP_SEPOLIA_ESCROW = getAddress(
+  '0x8bA04715B1b210f710426b21A29887EEd4EA6751'
+)
+const OP_SEPOLIA_V1_ESCROW = getAddress(
+  '0xfa48673a7C36A2A768f89AC1ee8C355D5c367B02'
+)
+
 const ALGO_DID = 'did:ope:algorithm'
 const ALGO_SERVICE_ID = 'algorithm-access-service'
 const ALGO_DATATOKEN = '0x1111111111111111111111111111111111111111'
@@ -189,7 +205,11 @@ function environment(): ComputeEnvironment {
     id: 'env-1',
     consumerAddress: PAYEE,
     resources: [{ id: 'cpu', min: 1, max: 4 }],
-    fees: { [String(CHAIN_ID)]: [{ feeToken: TOKEN }] },
+    fees: {
+      [String(CHAIN_ID)]: [{ feeToken: TOKEN }],
+      [String(OP_SEPOLIA)]: [{ feeToken: TOKEN }],
+      [String(BASE)]: [{ feeToken: TOKEN }]
+    },
     maxJobDuration: 3600
   } as unknown as ComputeEnvironment
 }
@@ -291,7 +311,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   escrow.getUserFunds.mockResolvedValue({ available: 0n, locked: 0n })
   escrow.getAuthorizations.mockResolvedValue([])
-  escrow.isEscrowCore.mockResolvedValue(false)
+  escrow.supportsInterface.mockResolvedValue(false)
   escrow.isEscrowEnterprise.mockResolvedValue(false)
   erc20.balanceOf.mockResolvedValue(100n * ONE)
   vi.mocked(allowanceWei).mockResolvedValue('0')
@@ -423,7 +443,7 @@ describe('compute() provider fees', () => {
 describe('compute() escrow contract and quote', () => {
   const goodFees = { dataset: feeOf(0n), algorithm: feeOf(0n) }
 
-  it('refuses an escrow contract other than the pinned one, even when confirmed', async () => {
+  it('refuses an escrow contract the pin does not accept, even when confirmed', async () => {
     const confirm = vi.fn(() => true)
 
     const thrown = await runCompute(
@@ -799,16 +819,221 @@ describe('compute() escrow pin', () => {
   })
 })
 
+describe('compute() Escrow v1', () => {
+  const goodFees = { dataset: feeOf(0n), algorithm: feeOf(0n) }
+  const CHOSEN = getAddress('0x0000000000000000000000000000000000c405e0')
+  const savedAddressFile = process.env.ADDRESS_FILE
+
+  beforeEach(() => {
+    delete process.env.ADDRESS_FILE
+  })
+
+  afterEach(() => {
+    if (savedAddressFile === undefined) delete process.env.ADDRESS_FILE
+    else process.env.ADDRESS_FILE = savedAddressFile
+  })
+
+  /** `compute()` on `chainId` (OP Sepolia by default), the node naming `escrowAddress`. */
+  function runOn(
+    escrowAddress: string,
+    config: Partial<ComputeConfig> = {},
+    escrow?: string,
+    chainId = OP_SEPOLIA
+  ) {
+    return runCompute(
+      quoteWith(goodFees, {
+        ...PAYMENT,
+        chainId,
+        escrowAddress: escrowAddress.toLowerCase()
+      }),
+      { ...ALLOW_ALL, ...config },
+      { escrow, chainConfig: { ...chainConfig, chainId } }
+    )
+  }
+
+  /** The ABI each `EscrowContract` was built with: `undefined` for ocean.js's v2 default. */
+  function escrowAbis() {
+    return vi
+      .mocked(EscrowContract)
+      .mock.calls.map((call) => call[4] as { name?: string }[] | undefined)
+  }
+
+  it.each([
+    ['answers no', () => escrow.supportsInterface.mockResolvedValue(false)],
+    // As ethers 6.17 reports OP Sepolia's v1 contract 0xfa48…7B02 reverting the probe.
+    [
+      'reverts without data',
+      () =>
+        escrow.supportsInterface.mockRejectedValue(
+          AbiCoder.getBuiltinCallException('call', {}, null)
+        )
+    ],
+    // An RPC that returns '0x': ethers adds the reason 'require(false)'.
+    [
+      'reverts with 0x',
+      () =>
+        escrow.supportsInterface.mockRejectedValue(
+          AbiCoder.getBuiltinCallException('call', {}, '0x')
+        )
+    ]
+  ])(
+    'funds the v1 contract the node names with the v1 ABI, when ERC-165 %s',
+    async (_name, probe) => {
+      probe()
+      const confirm = vi.fn(() => true)
+      const { running, computeStart } = runOn(OP_SEPOLIA_V1_ESCROW, {
+        maxEscrowPayment: undefined,
+        confirmEscrowPayment: confirm
+      })
+      await running
+
+      expect(confirm.mock.calls[0]).to.deep.equal([
+        {
+          escrowAddress: OP_SEPOLIA_V1_ESCROW,
+          token: TOKEN,
+          amount: ONE,
+          payee: PAYEE,
+          minLockSeconds: 3900n,
+          chainId: OP_SEPOLIA
+        }
+      ])
+      for (const call of vi.mocked(EscrowContract).mock.calls)
+        expect(call[0]).to.equal(OP_SEPOLIA_V1_ESCROW)
+      const v1Abi = escrowAbis().find((abi) => abi !== undefined)
+      expect(v1Abi?.map((entry) => entry.name)).to.include('authorize')
+      expect(vi.mocked(approveWei).mock.calls[0][4]).to.equal(
+        OP_SEPOLIA_V1_ESCROW
+      )
+      expect(escrowTransactions()).to.deep.equal([
+        { method: 'deposit', args: [TOKEN, ONE] },
+        { method: 'authorize', args: [TOKEN, PAYEE, ONE, 3900n, 1n] }
+      ])
+      expect(computeStart).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('funds the v2 EnterpriseEscrow the node names with the v2 ABI', async () => {
+    escrow.supportsInterface.mockResolvedValue(true)
+
+    const { running, computeStart } = runOn(OP_SEPOLIA_ENTERPRISE_ESCROW)
+    await running
+
+    for (const call of vi.mocked(EscrowContract).mock.calls)
+      expect(call[0]).to.equal(OP_SEPOLIA_ENTERPRISE_ESCROW)
+    expect(escrowAbis().every((abi) => abi === undefined)).to.equal(true)
+    // v2's authorize takes the expiry; 0 for an authorisation without one
+    expect(escrowTransactions()).to.deep.equal([
+      { method: 'deposit', args: [TOKEN, ONE] },
+      { method: 'authorize', args: [TOKEN, PAYEE, ONE, 3900n, 1n, 0n] }
+    ])
+    expect(computeStart).toHaveBeenCalledOnce()
+  })
+
+  it('refuses when the escrow generation cannot be read, before anything is sent', async () => {
+    escrow.supportsInterface.mockRejectedValue(
+      Object.assign(new Error('could not coalesce error'), {
+        code: 'BAD_DATA'
+      })
+    )
+
+    const { running, computeStart } = runOn(OP_SEPOLIA_ENTERPRISE_ESCROW)
+    await expectThrowsAsync(
+      () => running,
+      /Cannot tell which escrow contract generation/
+    )
+    expectNothingSent()
+    expect(computeStart).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [
+      'an Error(string)',
+      new Interface(['function Error(string)']).encodeFunctionData('Error', [
+        'paused'
+      ])
+    ],
+    ['a custom error', '0xdeadbeef']
+  ])(
+    'refuses when the probe reverts with %s, before anything is sent',
+    async (_name, data) => {
+      escrow.supportsInterface.mockRejectedValue(
+        AbiCoder.getBuiltinCallException('call', {}, data)
+      )
+
+      const { running, computeStart } = runOn(OP_SEPOLIA_V1_ESCROW, {
+        confirmEscrowPayment: () => true
+      })
+      await expectThrowsAsync(
+        () => running,
+        /Cannot tell which escrow contract generation .*Nothing was spent/
+      )
+      expect(escrowAbis().every((abi) => abi === undefined)).to.equal(true)
+      expectNothingSent()
+      expect(computeStart).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([
+    ['an attacker’s contract', ATTACKER],
+    ['the v2 Escrow', OP_SEPOLIA_ESCROW]
+  ])('refuses %s, naming both accepted contracts', async (_name, other) => {
+    const confirm = vi.fn(() => true)
+    const thrown = await runOn(other, {
+      confirmEscrowPayment: confirm
+    }).running.catch((caught) => caught)
+
+    expect(thrown).to.be.instanceOf(EscrowPaymentNotAllowedError)
+    expect(thrown.reason).to.equal('escrow-address')
+    expect(thrown.message).to.contain(
+      `the only escrow contracts funded on chain ${OP_SEPOLIA} are (1) ${OP_SEPOLIA_ENTERPRISE_ESCROW}, the chain's EnterpriseEscrow in Ocean's address data (rule: EnterpriseEscrow from the address data); (2) ${OP_SEPOLIA_V1_ESCROW}, the chain's Escrow v1 contract`
+    )
+    expect(thrown.message).to.contain('(rule: v1 EnterpriseEscrow).')
+    expect(thrown.message).to.contain('Set config.escrow to choose another.')
+    expect(confirm).not.toHaveBeenCalled()
+    expect(vi.mocked(EscrowContract)).not.toHaveBeenCalled()
+    expectNothingSent()
+  })
+
+  it('names the v1 Escrow fallback on Base, whose 2.9.0 data lists no EnterpriseEscrow', async () => {
+    const thrown = await runOn(ATTACKER, {}, undefined, BASE).running.catch(
+      (caught) => caught
+    )
+
+    expect(thrown).to.be.instanceOf(EscrowPaymentNotAllowedError)
+    expect(thrown.reason).to.equal('escrow-address')
+    expect(thrown.message).to.contain(
+      `(2) ${getAddress('0xfa48673a7C36A2A768f89AC1ee8C355D5c367B02')}`
+    )
+    expect(thrown.message).to.contain('(rule: v1 Escrow fallback)')
+    expectNothingSent()
+  })
+
+  it('accepts only the explicit escrow once one is set', async () => {
+    const { running } = runOn(CHOSEN, {}, CHOSEN)
+    await running
+    expect(vi.mocked(EscrowContract).mock.calls[0][0]).to.equal(CHOSEN)
+
+    for (const other of [OP_SEPOLIA_V1_ESCROW, OP_SEPOLIA_ENTERPRISE_ESCROW]) {
+      vi.clearAllMocks()
+      const thrown = await runOn(
+        other,
+        { confirmEscrowPayment: () => true },
+        CHOSEN
+      ).running.catch((caught) => caught)
+
+      expect(thrown).to.be.instanceOf(EscrowPaymentNotAllowedError)
+      expect(thrown.reason).to.equal('escrow-address')
+      expect(thrown.message).to.contain(
+        `the only escrow contract funded on chain ${OP_SEPOLIA} is ${CHOSEN}`
+      )
+      expect(thrown.message).not.to.contain('v1')
+      expect(thrown.message).not.to.contain('choose another')
+      expectNothingSent()
+    }
+  })
+})
+
 describe('resolveEscrowPin()', () => {
-  const OP_SEPOLIA = 11155420
-  // OP Sepolia's contracts in the address data ocean.js 10.1.0 ships (redeployed since 9.x):
-  // literals on purpose, so a change of the shipped addresses fails here.
-  const OP_SEPOLIA_ENTERPRISE_ESCROW = getAddress(
-    '0x1706DF1f2d93558D1d77bEd49ccdB8B88fAfC306'
-  )
-  const OP_SEPOLIA_ESCROW = getAddress(
-    '0x8bA04715B1b210f710426b21A29887EEd4EA6751'
-  )
   const savedAddressFile = process.env.ADDRESS_FILE
 
   beforeEach(() => {
@@ -846,13 +1071,148 @@ describe('resolveEscrowPin()', () => {
     )
     expect(resolveEscrowPin(OP_SEPOLIA)).to.deep.equal({
       address: OP_SEPOLIA_ENTERPRISE_ESCROW,
-      rule: 'enterprise-escrow'
+      rule: 'enterprise-escrow',
+      legacy: { address: OP_SEPOLIA_V1_ESCROW, rule: 'v1-enterprise-escrow' }
     })
   })
 
-  it('accepts OP Sepolia’s EnterpriseEscrow and refuses its Escrow by default', () => {
+  // From @oceanprotocol/contracts 2.9.0's address.json: EnterpriseEscrow, else Escrow.
+  it.each([
+    [1, '0x3dE5029154256aC90E483f7a4068388F90f3e940', 'v1-enterprise-escrow'],
+    [10, '0xe8c6Dc39602031A152440311e364818ba25C2Bc1', 'v1-enterprise-escrow'],
+    [8453, '0xfa48673a7C36A2A768f89AC1ee8C355D5c367B02', 'v1-escrow'],
+    [
+      11155111,
+      '0x4aA261bC595abC6fDEf0255C83e2a9305261753f',
+      'v1-enterprise-escrow'
+    ],
+    [
+      11155420,
+      '0xfa48673a7C36A2A768f89AC1ee8C355D5c367B02',
+      'v1-enterprise-escrow'
+    ]
+  ])('accepts the v1 escrow on chain %i', (chainId, address, rule) => {
+    const pin = resolveEscrowPin(chainId)
+    expect(pin.legacy).to.deep.equal({ address: getAddress(address), rule })
+    expect(pin.address).to.not.equal(pin.legacy?.address)
+  })
+
+  it('accepts v1 Escrow on a chain whose 2.9.0 address data has no EnterpriseEscrow', () => {
+    expect(resolveEscrowPin(8453)).to.deep.equal({
+      address: getAddress('0x09c9a4010E106b9673DcD58AB021a2C84457f323'),
+      rule: 'escrow',
+      legacy: {
+        address: getAddress('0xfa48673a7C36A2A768f89AC1ee8C355D5c367B02'),
+        rule: 'v1-escrow'
+      }
+    })
+  })
+
+  it('adds no v1 contract where it is the primary one already', () => {
+    // Oasis Sapphire's Escrow is the same in contracts 2.9.0 and in ocean.js 10's data.
+    expect(resolveEscrowPin(23294)).to.deep.equal({
+      address: getAddress('0x86F2BB9F8f18B5a836b342199a3eC89F282E4018'),
+      rule: 'escrow'
+    })
+  })
+
+  it('adds no v1 contract to an explicit escrow or with ADDRESS_FILE', () => {
+    expect(resolveEscrowPin(OP_SEPOLIA, ESCROW)).to.deep.equal({
+      address: getAddress(ESCROW),
+      rule: 'explicit'
+    })
+
+    // ocean.js ignores an ADDRESS_FILE it cannot read, and so does the v1 entry.
+    process.env.ADDRESS_FILE = join(
+      tmpdir(),
+      'nautilus-no-such-address-file.json'
+    )
+    expect(resolveEscrowPin(OP_SEPOLIA).legacy?.address).to.equal(
+      OP_SEPOLIA_V1_ESCROW
+    )
+
+    const dir = mkdtempSync(join(tmpdir(), 'nautilus-escrow-'))
+    try {
+      const file = join(dir, 'address.json')
+      writeFileSync(
+        file,
+        JSON.stringify({
+          optimism_sepolia: {
+            chainId: OP_SEPOLIA,
+            EnterpriseEscrow: OP_SEPOLIA_ENTERPRISE_ESCROW
+          }
+        })
+      )
+      process.env.ADDRESS_FILE = file
+      expect(resolveEscrowPin(OP_SEPOLIA)).to.deep.equal({
+        address: OP_SEPOLIA_ENTERPRISE_ESCROW,
+        rule: 'enterprise-escrow'
+      })
+      expect(() => check(OP_SEPOLIA_V1_ESCROW)).to.throw(
+        EscrowPaymentNotAllowedError,
+        `is ${OP_SEPOLIA_ENTERPRISE_ESCROW}`
+      )
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('assumes ocean.js reads ADDRESS_FILE when Node cannot check it (before 22.3)', () => {
+    const getBuiltinModule = process.getBuiltinModule
+    Object.assign(process, { getBuiltinModule: undefined })
+    try {
+      process.env.ADDRESS_FILE = join(
+        tmpdir(),
+        'nautilus-unchecked-address-file.json'
+      )
+      expect(resolveEscrowPin(OP_SEPOLIA)).to.deep.equal({
+        address: OP_SEPOLIA_ENTERPRISE_ESCROW,
+        rule: 'enterprise-escrow'
+      })
+    } finally {
+      Object.assign(process, { getBuiltinModule })
+    }
+  })
+
+  it('keeps a parsed ADDRESS_FILE per path, and checks a missing one again', () => {
+    const getBuiltinModule = process.getBuiltinModule
+    const readFileSync = vi.fn((): string => {
+      throw new Error('ENOENT')
+    })
+    Object.assign(process, {
+      getBuiltinModule: (id: string) =>
+        id === 'node:fs' ? { readFileSync } : getBuiltinModule(id)
+    })
+    try {
+      process.env.ADDRESS_FILE = join(tmpdir(), 'nautilus-cached-1.json')
+      expect(resolveEscrowPin(OP_SEPOLIA).legacy).not.to.equal(undefined)
+      expect(resolveEscrowPin(OP_SEPOLIA).legacy).not.to.equal(undefined)
+      expect(readFileSync).toHaveBeenCalledTimes(2)
+
+      // The file appears: read once, then kept.
+      readFileSync.mockImplementation(() => '{}')
+      expect(resolveEscrowPin(OP_SEPOLIA).legacy).to.equal(undefined)
+      expect(resolveEscrowPin(OP_SEPOLIA).legacy).to.equal(undefined)
+      expect(readFileSync).toHaveBeenCalledTimes(3)
+
+      process.env.ADDRESS_FILE = join(tmpdir(), 'nautilus-cached-2.json')
+      resolveEscrowPin(OP_SEPOLIA)
+      expect(readFileSync).toHaveBeenCalledTimes(4)
+      expect(readFileSync.mock.calls[3]).to.deep.equal([
+        process.env.ADDRESS_FILE,
+        'utf8'
+      ])
+    } finally {
+      Object.assign(process, { getBuiltinModule })
+    }
+  })
+
+  it('accepts OP Sepolia’s EnterpriseEscrow and v1 escrow, and refuses its Escrow by default', () => {
     expect(check(OP_SEPOLIA_ENTERPRISE_ESCROW)?.escrowAddress).to.equal(
       OP_SEPOLIA_ENTERPRISE_ESCROW
+    )
+    expect(check(OP_SEPOLIA_V1_ESCROW)?.escrowAddress).to.equal(
+      OP_SEPOLIA_V1_ESCROW
     )
 
     let thrown: unknown
@@ -866,7 +1226,7 @@ describe('resolveEscrowPin()', () => {
       'escrow-address'
     )
     expect((thrown as Error).message).to.contain(
-      `is ${OP_SEPOLIA_ENTERPRISE_ESCROW}`
+      `are (1) ${OP_SEPOLIA_ENTERPRISE_ESCROW}`
     )
   })
 
@@ -888,10 +1248,9 @@ describe('resolveEscrowPin()', () => {
   })
 
   it('treats an empty explicit escrow as unset, and refuses a malformed one', () => {
-    expect(resolveEscrowPin(OP_SEPOLIA, '')).to.deep.equal({
-      address: OP_SEPOLIA_ENTERPRISE_ESCROW,
-      rule: 'enterprise-escrow'
-    })
+    expect(resolveEscrowPin(OP_SEPOLIA, '')).to.deep.equal(
+      resolveEscrowPin(OP_SEPOLIA)
+    )
     expect(() => resolveEscrowPin(OP_SEPOLIA, 'not-an-address')).to.throw(
       /must be an address/
     )
@@ -1112,7 +1471,7 @@ describe('compute() escrow funding, in exact amounts', () => {
   })
 
   it('authorises an Escrow v2 contract with its 6th argument, no expiry when none stood', async () => {
-    escrow.isEscrowCore.mockResolvedValue(true)
+    escrow.supportsInterface.mockResolvedValue(true)
 
     await runCompute(quoteWith(goodFees, PAYMENT), ALLOW_ALL).running
 
@@ -1128,7 +1487,7 @@ describe('compute() escrow funding, in exact amounts', () => {
 
   describe('a fee-gated v2 EnterpriseEscrow', () => {
     beforeEach(() => {
-      escrow.isEscrowCore.mockResolvedValue(true)
+      escrow.supportsInterface.mockResolvedValue(true)
       escrow.isEscrowEnterprise.mockResolvedValue(true)
       escrow.isTokenAllowed.mockResolvedValue(true)
     })
@@ -1180,7 +1539,7 @@ describe('compute() escrow funding, in exact amounts', () => {
     ]
 
     beforeEach(() => {
-      escrow.isEscrowCore.mockResolvedValue(true)
+      escrow.supportsInterface.mockResolvedValue(true)
       escrow.getUserFunds.mockResolvedValue({ available: ONE, locked: 0n })
       Object.assign(signer, {
         provider: { getBlock: async () => ({ timestamp: Number(NOW) }) }
@@ -1624,7 +1983,7 @@ describe('compute() concurrent jobs from one payer', () => {
 
     // A job for another payee holds its own key: this one does not wait for it.
     void lock(
-      `${CHAIN_ID}:${CONSUMER}:${TOKEN}:other`.toLowerCase(),
+      `${CHAIN_ID}:${ESCROW}:${CONSUMER}:${TOKEN}:other`.toLowerCase(),
       () => new Promise(held)
     )
 

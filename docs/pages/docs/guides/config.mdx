@@ -308,7 +308,8 @@ const customConfig = {
 For paid compute, set `escrow` to the chain's **EnterpriseEscrow** contract, which is where
 paid jobs lock their funds. Pontus-X devnet's address data in ocean.js lists no escrow, so
 paid compute is refused there until you set it. On a chain whose address data has one,
-leave `escrow` out: nautilus funds the chain's `EnterpriseEscrow` (else its `Escrow`). See
+leave `escrow` out. nautilus then funds the chain's `EnterpriseEscrow` (else its `Escrow`)
+or, on some chains, its Escrow v1 contract, whichever the node names. See
 [Escrow contract](/docs/api/nautilus/compute#escrow-contract).
 
 For the full set of fields, see the

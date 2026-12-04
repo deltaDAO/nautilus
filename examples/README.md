@@ -560,9 +560,11 @@ C2D v2 is a different model, and `compute.ts` shows it:
   `npm start -- compute:envs` to see what a node offers, what it costs per chain, and whether
   it allows free jobs.
 - **Paid jobs lock funds in an escrow contract.** nautilus funds and authorises it from what
-  the node quotes, in exact amounts, but only in one escrow contract: the chain's
-  `EnterpriseEscrow` in Ocean's address data by default (its `Escrow` where the data lists
-  no `EnterpriseEscrow`), or `ESCROW_ADDRESS` alone when set. Set `ESCROW_ADDRESS` to the
+  the node quotes, in exact amounts, and only in an escrow contract it accepts for the
+  chain. By default that is the chain's `EnterpriseEscrow` in Ocean's address data (its
+  `Escrow` where the data lists no `EnterpriseEscrow`) or, on some chains, the Escrow v1
+  contract older ocean-nodes quote. With `ESCROW_ADDRESS` set, it is that contract alone.
+  Set `ESCROW_ADDRESS` to the
   chain's EnterpriseEscrow contract where the address data has no escrow (`PONTUSXDEV`).
   It funds only up to a ceiling: `compute:paid` passes `MAX_ESCROW_PAYMENT`, or else what
   the environment advertises for the job.

@@ -502,11 +502,10 @@ export function resolveNetwork(): {
       if (process.env.RPC_URL) networkConfig.nodeUri = process.env.RPC_URL
   }
 
-  // Paid compute funds exactly one escrow contract, whatever the node names. By default the
-  // chain's EnterpriseEscrow in Ocean's address data (its Escrow where the data lists no
-  // EnterpriseEscrow; ocean.js ships the data for OP Sepolia, and reads ADDRESS_FILE when
-  // set). ESCROW_ADDRESS, the chain's EnterpriseEscrow contract, pins that one instead:
-  // set it where the address data has no escrow, Pontus-X devnet among them.
+  // Without ESCROW_ADDRESS, paid compute funds the chain's EnterpriseEscrow from Ocean's
+  // address data (else its Escrow), or on some chains its Escrow v1 contract. Set it to the
+  // chain's EnterpriseEscrow where the address data has no escrow (Pontus-X devnet). It is
+  // then the only contract funded.
   const escrow = process.env.ESCROW_ADDRESS?.trim()
 
   if (escrow) {
