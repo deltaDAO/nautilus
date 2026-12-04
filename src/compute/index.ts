@@ -8,8 +8,8 @@ import type { AssetV5 } from '@oceanprotocol/ddo-js'
  *     `resources: [{id: 'cpu', min, max}, ...]` with per-chain pricing, instead of the old
  *     fixed `cpuType`/`gpuType` descriptors.
  *   - **Payment runs through escrow.** `initializeCompute` returns what to lock, and the
- *     escrow contract (the chain's `EnterpriseEscrow`, else its `Escrow`) must be funded
- *     and authorised before the job starts.
+ *     escrow contract the node names must be funded and authorised before the job starts.
+ *     nautilus funds only one `resolveEscrowPin` accepts.
  *   - **All datasets go in one array.** v1 passed `dataset` plus `additionalDatasets`.
  *   - **Free compute exists.** `freeComputeStart` needs no order, no escrow, no token.
  *   - **Output is `{remoteStorage, encryption}`.** The old hardcoded
@@ -90,21 +90,22 @@ export interface ComputeContext {
   policySessions?: PolicySessionResolver
   /**
    * The escrow contract a paid job may fund, chosen by the caller. When set, it is the only
-   * one funded. When omitted, the job funds the chain's `EnterpriseEscrow` in Ocean's
-   * address data (the file `ADDRESS_FILE` names, else the addresses ocean.js ships), else
-   * its `Escrow`; with neither, paid compute is refused. `chainConfig.escrow` is not read: ocean.js's
-   * `ConfigHelper` fills it from the `Escrow` entry. `Nautilus` passes its
+   * one funded. When omitted, the job funds the contract the node names if it is the
+   * chain's `EnterpriseEscrow` in Ocean's address data (the file `ADDRESS_FILE` names, else
+   * the addresses ocean.js ships), else its `Escrow`, or the chain's Escrow v1 contract;
+   * with no contract known, paid compute is refused. `chainConfig.escrow` is not read:
+   * ocean.js's `ConfigHelper` fills it from the `Escrow` entry. `Nautilus` passes its
    * `config.escrow` here when the caller set one.
    */
   escrow?: string
   /**
    * Serialises paid jobs that draw on the same escrow funds and authorisation: every
    * `compute()` given the same lock runs its escrow reads, deposit, authorisation, orders
-   * and `computeStart` one job at a time per (chain, payer, payment token, payee), so each
-   * job plans its escrow from the chain state the previous one left. `Nautilus` passes one
-   * lock per instance. Without it, concurrent jobs from one payer to one environment can
-   * overwrite each other's authorisation. Jobs started from other processes or with
-   * other locks are not covered.
+   * and `computeStart` one job at a time per (chain, escrow contract, payer, payment token,
+   * payee), so each job plans its escrow from the chain state the previous one left.
+   * `Nautilus` passes one lock per instance. Without it, concurrent jobs from one payer to
+   * one environment can overwrite each other's authorisation. Jobs started from other
+   * processes or with other locks are not covered.
    */
   escrowLock?: KeyedLock
   /** Where this call's log events go. Default: the process-wide logger. */
@@ -210,7 +211,7 @@ export async function compute(
   )
 
   // 3. The node chose the provider fees and the escrow payment: check both against what
-  //    the caller allowed, and the escrow contract against the pinned one, before the
+  //    the caller allowed, and the escrow contract against the pin, before the
   //    first approval, deposit or order.
   const fees = inputs.map((input, index) =>
     quoteProviderFee(
@@ -250,9 +251,9 @@ export async function compute(
     logger
   })
 
-  // 5-7. Fund escrow, order, start. One job at a time per payer, token and payee within
-  //      the lock's holder, so each job plans its escrow from the chain state the previous
-  //      job's lock left, not from a snapshot another job is about to change.
+  // 5-7. Fund escrow, order, start. One job at a time per escrow, payer, token and payee
+  //      within the lock's holder, so each job plans its escrow from the chain state the
+  //      previous job's lock left, not from a snapshot another job is about to change.
   const run = async () => {
     // 5. Fund and authorise escrow for exactly the amount the node quoted.
     if (escrowQuote)
@@ -672,11 +673,11 @@ async function resolvePolicies(
  * Checks the node's escrow quote and the caller's consent to it, without reading the chain
  * or sending anything. `undefined` when the node quoted no payment, or a payment of zero.
  *
- * The escrow contract must be the pinned one (`resolveEscrowPin`: the caller's explicit
- * choice, else the chain's `EnterpriseEscrow` in Ocean's address data, else its `Escrow`),
- * and the chain, token and payee the job's own; the amount must be within
- * `maxEscrowPayment` or confirmed by `confirmEscrowPayment`. Each refusal is an
- * `EscrowPaymentNotAllowedError`.
+ * The escrow contract must be one the pin accepts (`resolveEscrowPin`: the caller's
+ * explicit choice; else the chain's `EnterpriseEscrow` in Ocean's address data, else its
+ * `Escrow`, or the chain's Escrow v1 contract), and the chain, token and payee the job's
+ * own; the amount must be within `maxEscrowPayment` or confirmed by `confirmEscrowPayment`.
+ * Each refusal is an `EscrowPaymentNotAllowedError`.
  */
 async function checkEscrowPayment(params: {
   chainConfig: Config
@@ -719,14 +720,14 @@ async function checkEscrowPayment(params: {
   return quote
 }
 
-/** The `escrowLock` key: one escrow balance and authorisation on one chain. */
+/** The `escrowLock` key: one escrow contract's balance and authorisation on one chain. */
 async function escrowLockKey(
   signer: Signer,
   quote: EscrowPaymentQuote
 ): Promise<string> {
   const payer = await signer.getAddress()
 
-  return [quote.chainId, payer, quote.token, quote.payee]
+  return [quote.chainId, quote.escrowAddress, payer, quote.token, quote.payee]
     .map((part) => String(part).toLowerCase())
     .join(':')
 }

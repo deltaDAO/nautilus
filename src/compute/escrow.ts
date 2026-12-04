@@ -26,6 +26,7 @@ import {
   type Config,
   EscrowContract,
   getOceanArtifactsAddressesByChainId,
+  IESCROW_CORE_INTERFACE_ID,
   sendTx
 } from '@oceanprotocol/lib'
 import { Contract, getAddress, isAddress, type Signer } from 'ethers'
@@ -122,7 +123,7 @@ const ESCROW_V1_ABI = [
 ]
 
 /**
- * Which rule chose the escrow contract a paid compute job may fund:
+ * Which rule chose an escrow contract a paid compute job may fund:
  *
  * - `explicit`: the caller set it (`config.escrow` in `Nautilus.create`, or `escrow` in
  *   `compute()`'s context);
@@ -132,21 +133,54 @@ const ESCROW_V1_ABI = [
  */
 export type EscrowPinRule = 'explicit' | 'enterprise-escrow' | 'escrow' | 'none'
 
-/** The one escrow contract a paid compute job may fund, and the rule that chose it. */
+/** `v1-enterprise-escrow` or, where it lists none, `v1-escrow`: see `LEGACY_ESCROWS`. */
+export type LegacyEscrowRule = 'v1-enterprise-escrow' | 'v1-escrow'
+
+/** The escrow contracts a paid compute job may fund, and the rules that chose them. */
 export interface EscrowPin {
   /** Checksummed. `undefined` only with the rule `none`. */
   address?: string
   rule: EscrowPinRule
+  /** The chain's Escrow v1 contract, also accepted when it differs from `address`. */
+  legacy?: { address: string; rule: LegacyEscrowRule }
+}
+
+const v1 = (address: string, rule: LegacyEscrowRule) => ({
+  address: getAddress(address),
+  rule
+})
+
+/**
+ * The contract ocean-node on `@oceanprotocol/contracts` 2.9.0 uses per chain, from that
+ * release's address data: `EnterpriseEscrow`, else `Escrow`.
+ */
+const LEGACY_ESCROWS: Readonly<
+  Record<number, { address: string; rule: LegacyEscrowRule }>
+> = {
+  1: v1('0x3dE5029154256aC90E483f7a4068388F90f3e940', 'v1-enterprise-escrow'),
+  10: v1('0xe8c6Dc39602031A152440311e364818ba25C2Bc1', 'v1-enterprise-escrow'),
+  8453: v1('0xfa48673a7C36A2A768f89AC1ee8C355D5c367B02', 'v1-escrow'),
+  23294: v1('0x86F2BB9F8f18B5a836b342199a3eC89F282E4018', 'v1-escrow'),
+  11155111: v1(
+    '0x4aA261bC595abC6fDEf0255C83e2a9305261753f',
+    'v1-enterprise-escrow'
+  ),
+  11155420: v1(
+    '0xfa48673a7C36A2A768f89AC1ee8C355D5c367B02',
+    'v1-enterprise-escrow'
+  )
 }
 
 /**
- * The escrow contract a paid compute job on `chainId` may fund. Exactly one, or none:
+ * The escrow contracts a paid compute job on `chainId` may fund:
  *
  * 1. `explicit`, when the caller set one: that contract, and no other.
  * 2. Otherwise the contract ocean-node 4.2.0 itself uses for the chain
  *    (`getEscrowContractAddressForChain`): the `EnterpriseEscrow` entry of Ocean's address
  *    data when it has one, else its `Escrow` entry. The address data is the file
- *    `ADDRESS_FILE` names when set, else the addresses ocean.js ships.
+ *    `ADDRESS_FILE` names when set, else the addresses ocean.js ships. With ocean.js's own
+ *    addresses, the chain's Escrow v1 contract (`LEGACY_ESCROWS`) is accepted as well, for
+ *    nodes still on `@oceanprotocol/contracts` 2.9.0.
  * 3. Neither: rule `none`, and paid compute is refused.
  *
  * ocean.js's `ConfigHelper` fills `config.escrow` from the `Escrow` entry, so a chain
@@ -175,14 +209,55 @@ export function resolveEscrowPin(
   }
 
   const enterprise = addresses?.EnterpriseEscrow
-  if (typeof enterprise === 'string' && isAddress(enterprise))
-    return { address: getAddress(enterprise), rule: 'enterprise-escrow' }
-
   const plain = addresses?.Escrow
-  if (typeof plain === 'string' && isAddress(plain))
-    return { address: getAddress(plain), rule: 'escrow' }
+  const primary: EscrowPin =
+    typeof enterprise === 'string' && isAddress(enterprise)
+      ? { address: getAddress(enterprise), rule: 'enterprise-escrow' }
+      : typeof plain === 'string' && isAddress(plain)
+        ? { address: getAddress(plain), rule: 'escrow' }
+        : { rule: 'none' }
 
-  return { rule: 'none' }
+  // An ADDRESS_FILE describes the deployment the node uses too, so it adds no v1 contract.
+  const legacy = readsAddressFile() ? undefined : LEGACY_ESCROWS[chainId]
+
+  return primary.address && legacy && legacy.address !== primary.address
+    ? { ...primary, legacy: { ...legacy } }
+    : primary
+}
+
+/**
+ * Whether ocean.js reads its address data from `ADDRESS_FILE`: outside a browser, when it
+ * is set and holds JSON. Otherwise ocean.js uses the addresses it ships.
+ */
+function readsAddressFile(): boolean {
+  if ((globalThis as { window?: unknown }).window !== undefined) return false
+
+  const file = globalThis.process?.env?.ADDRESS_FILE
+  const fs = globalThis.process?.getBuiltinModule?.('node:fs') as
+    | typeof import('node:fs')
+    | undefined
+
+  if (!file || !fs) return false
+
+  try {
+    JSON.parse(fs.readFileSync(file, 'utf8'))
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** The escrow contracts `pin` accepts, the primary one first. */
+export function acceptedEscrows(pin: EscrowPin): {
+  address: string
+  rule: Exclude<EscrowPinRule, 'none'> | LegacyEscrowRule
+}[] {
+  if (pin.rule === 'none' || !pin.address) return []
+
+  return [
+    { address: pin.address, rule: pin.rule },
+    ...(pin.legacy ? [pin.legacy] : [])
+  ]
 }
 
 /** What `fundEscrow` will send, decided from chain reads before anything is sent. */
@@ -211,7 +286,7 @@ export interface EscrowPlan {
  * The plan holds absolute values computed from what it read (`currentLockedAmount +
  * amount`, `currentLocks + 1`), so it is only right until another job of the same payer
  * and payee changes them. `compute()` therefore plans, funds and starts each job under its
- * `escrowLock`, one job at a time per (chain, payer, token, payee).
+ * `escrowLock`, one job at a time per (chain, escrow, payer, token, payee).
  */
 export async function planEscrow(
   signer: Signer,
@@ -438,8 +513,8 @@ function escrowAt(
 
 /**
  * The escrow contract's generation: 2 when it answers ERC-165 for Escrow v2's core
- * interface (ocean.js `isEscrowCore`, which reads a revert or a missing method as no),
- * else 1.
+ * interface, 1 when it answers no or reverts (a v1 contract has no `supportsInterface`).
+ * Any other failure throws, so an RPC error or an address without code is never read as v1.
  */
 export async function escrowVersion(
   signer: Signer,
@@ -453,10 +528,20 @@ export async function escrowVersion(
     chainConfig
   )
 
-  return typeof probe.isEscrowCore === 'function' &&
-    (await probe.isEscrowCore()) === true
-    ? 2
-    : 1
+  try {
+    return (await probe.contract.getFunction('supportsInterface')(
+      IESCROW_CORE_INTERFACE_ID
+    )) === true
+      ? 2
+      : 1
+  } catch (error) {
+    if ((error as { code?: unknown })?.code === 'CALL_EXCEPTION') return 1
+
+    throw new Error(
+      `Cannot tell which escrow contract generation ${address} is: ${(error as Error)?.message ?? error}. Nothing was spent.`,
+      { cause: error }
+    )
+  }
 }
 
 /** The latest block's timestamp, in seconds. */

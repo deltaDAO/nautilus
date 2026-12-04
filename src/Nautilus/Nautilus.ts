@@ -318,10 +318,12 @@ export interface NautilusOptions
    * Overrides for the chain config resolved from the signer's network.
    *
    * `config.escrow`, when set here, is the only escrow contract paid compute funds. Left
-   * out, nautilus funds the chain's `EnterpriseEscrow` from Ocean's address data, else its
-   * `Escrow`: the `escrow` ocean.js's `ConfigHelper` fills in (its `Escrow` entry) does not
-   * count as a choice. Spreading `ConfigHelper`'s config in here does, so leave its
-   * `escrow` out.
+   * out, nautilus funds the contract the node names when it is the chain's
+   * `EnterpriseEscrow` from Ocean's address data (else its `Escrow`), or the chain's Escrow
+   * v1 contract that ocean-node on `@oceanprotocol/contracts` 2.9.0 uses.
+   *
+   * The `escrow` ocean.js's `ConfigHelper` fills in (its `Escrow` entry) does not count as a
+   * choice. Spreading `ConfigHelper`'s config in here does, so leave its `escrow` out.
    */
   config?: Partial<Config>
   /**
@@ -523,10 +525,10 @@ export class Nautilus {
   private readonly nftLocks = new Map<string, Promise<void>>()
 
   /**
-   * Serialises this instance's paid compute jobs per (chain, payer, payment token, payee):
-   * escrow reads, deposit, authorisation, orders and `computeStart` run one job at a time,
-   * so concurrent jobs do not overwrite each other's escrow authorisation. Jobs from other
-   * instances or processes are not covered.
+   * Serialises this instance's paid compute jobs per (chain, escrow contract, payer, payment
+   * token, payee): escrow reads, deposit, authorisation, orders and `computeStart` run one
+   * job at a time, so concurrent jobs do not overwrite each other's escrow authorisation.
+   * Jobs from other instances or processes are not covered.
    */
   private readonly escrowLock = createKeyedLock()
 
