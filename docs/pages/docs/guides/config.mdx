@@ -262,12 +262,17 @@ Creating the exchange works in any base token, but every purchase in another one
 Ethereum mainnet and Optimism the collector allows native USDC but not OCEAN or WETH. On
 Sepolia and OP Sepolia it allows OCEAN. `publish()`, `completePublish()` and `edit()` check the
 base token before any transaction and refuse one the collector does not allow. Price in an
-allowed token, or pass the plain `FixedPrice` as `fixedRateAddress`.
+allowed token, or pass the plain `FixedPrice` as `fixedRateAddress`. For another exchange,
+such as your own `FixedPriceEnterprise` deployment, nautilus reads the collector from the
+exchange's `enterpriseFeeCollector()`. An exchange without that function is not checked.
 
-nautilus uses only the chain's `FixedPrice`, `FixedPriceEnterprise` and `Dispenser` from Ocean's
-address data, and the `fixedRateExchangeAddress` and `dispenserAddress` you pass. It skips
-existing pricing on any other contract and refuses to create new pricing there. With an `ADDRESS_FILE`, `FixedPriceEnterprise` counts only if
-the file's entry for the chain lists the same `FixedPrice` as `ConfigHelper`.
+nautilus uses the chain's `FixedPrice`, `FixedPriceEnterprise` and `Dispenser` from Ocean's
+address data, the `fixedRateExchangeAddress` and `dispenserAddress` you pass, and any exchange
+or dispenser the Router at `routerFactoryAddress` approves. It asks the Router only about other contracts, keeps an approval for the process, and
+refuses a contract when the Router cannot be read. It
+skips existing pricing on any other contract and refuses to create new pricing there. With an
+`ADDRESS_FILE`, `FixedPriceEnterprise` counts only if the file's entry for the chain lists the
+same `FixedPrice` as `ConfigHelper`.
 
 `Nautilus.create` validates `nftFactoryAddress`, `fixedRateExchangeAddress` and
 `dispenserAddress` up front, so a missing one fails immediately with a message naming it —

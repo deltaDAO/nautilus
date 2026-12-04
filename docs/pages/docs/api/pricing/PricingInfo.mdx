@@ -34,8 +34,9 @@ pricing.publishMarketFee
 | `baseTokenDecimals` | `number \| undefined` | Decimals of that token. |
 | `publishMarketFee` | `PublishingMarketFee` | The publisher's market fee. |
 
-`exchangeAddressOf(pricing, config)` and `dispenserAddressOf(pricing, config)` return these
-addresses, or the config's when the field is absent. Both throw when neither has one, and
-for a contract nautilus does not know (see [getPricingInfo](/docs/api/pricing/getPricingInfo)).
+`exchangeAddressOf(pricing, config, signer)` and `dispenserAddressOf(pricing, config, signer)`
+resolve to these addresses, or the config's when the field is absent. Both reject when
+neither has one, and for a contract nautilus does not use (see
+[getPricingInfo](/docs/api/pricing/getPricingInfo)). The signer reads the Router.
 
 Replaces v1's `AccessDetails`. See [pricing](/docs/guides/pricing).

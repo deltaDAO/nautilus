@@ -21,7 +21,7 @@ import {
   LoggerInstance,
   ZERO_ADDRESS
 } from '@oceanprotocol/lib'
-import type { Signer } from 'ethers'
+import { Interface, type Signer } from 'ethers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { editPrice } from '../../src/utils/contracts.js'
 import { getDatatokenBalance } from '../../src/utils/index.js'
@@ -288,6 +288,44 @@ describe('ocean.js contracts get the chain\'s config (no "No config found")', ()
     expect(exchanges.length).to.be.greaterThan(0)
     for (const entry of exchanges)
       expect(entry.address).to.equal(OTHER_EXCHANGE)
+  })
+
+  it('editPrice sets the rate on an exchange the config’s Router approves', async () => {
+    const approved = '0x5555555555555555555555555555555555555555'
+    const routerReads = new Interface([
+      'function isFixedRateContract(address) view returns (bool)'
+    ])
+    vi.spyOn(Datatoken.prototype, 'getFixedRates').mockResolvedValue([
+      { contractAddress: approved, id: '0xlive' }
+    ])
+    const asset = getAssetFixture()
+    const service = asset.credentialSubject.services[0]
+
+    await editPrice({
+      asset,
+      serviceId: service.id,
+      newPrice: '2',
+      chainConfig: {
+        ...chainConfig,
+        routerFactoryAddress: '0x6666666666666666666666666666666666666666'
+      },
+      signer: {
+        ...signer,
+        call: async (tx: { data: string }) =>
+          routerReads.encodeFunctionResult('isFixedRateContract', [
+            routerReads
+              .decodeFunctionData('isFixedRateContract', tx.data)[0]
+              .toLowerCase() === approved
+          ])
+      } as unknown as Signer
+    })
+
+    const exchanges = built.filter(
+      (entry) => entry.name === 'FixedRateExchange'
+    )
+    expect(exchanges.length).to.be.greaterThan(0)
+    for (const entry of exchanges)
+      expect(entry.address?.toLowerCase()).to.equal(approved)
   })
 
   it('getDatatokenBalance, given the chain config', async () => {

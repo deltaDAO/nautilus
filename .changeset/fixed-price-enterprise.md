@@ -28,9 +28,14 @@ and looked inactive, so its asset showed as unpriced.
   WETH. On Sepolia and OP Sepolia it allows OCEAN.
 - **`publish()`, `completePublish()` and `edit()` check the base token.** Before any
   transaction, they ask `EnterpriseFeeCollector.isTokenAllowed()` about each new fixed-rate
-  exchange on the chain's `FixedPriceEnterprise`. A base token the collector does not allow
-  fails with an error that names it. Use an allowed token, or pass the plain `FixedPrice` as
-  `fixedRateAddress`.
+  exchange on the chain's `FixedPriceEnterprise`. Any other exchange except the chain's
+  `FixedPrice` is asked for its `enterpriseFeeCollector()`, so a `FixedPriceEnterprise` of
+  your own is checked against its own collector. An exchange without that function is not
+  checked. A base token the collector does not allow fails with an error that names it. Use
+  an allowed token, or pass the plain `FixedPrice` as `fixedRateAddress`. This is the one
+  new default that can need a change on the caller's side: OCEAN-priced assets on Ethereum
+  mainnet and Optimism that take `fixedRateAddress` from the config are refused until the
+  caller changes one of the two.
 - **`FixedPriceEnterprise` comes from one source.** `ConfigHelper` finds a chain's addresses
   by network name, the address data by chain id. With an `ADDRESS_FILE` keyed differently,
   the two can disagree. nautilus takes `FixedPriceEnterprise` only from an address-data entry
@@ -56,18 +61,28 @@ and looked inactive, so its asset showed as unpriced.
   4, `dispense` on template 1), and so does `completePublish()`'s check of a reused datatoken.
   `config.dispenserAddress` now only creates dispensers and serves as the fallback. Its
   default is unchanged, since Ocean's address data lists one `Dispenser` per chain.
-- **Only known contracts are used.** nautilus accepts an exchange contract only if it is
-  the chain's `FixedPrice` or `FixedPriceEnterprise` from Ocean's address data, or the
-  config's `fixedRateExchangeAddress`. It accepts a dispenser only if it is the chain's
-  `Dispenser` or the config's `dispenserAddress`. `getPricingInfo()` skips any other
-  `getFixedRates()` or `getDispensers()` entry, and throws when only such entries are left.
+- **Only known or Router-approved contracts are used.** nautilus accepts an exchange
+  contract only if it is the chain's `FixedPrice` or `FixedPriceEnterprise` from Ocean's
+  address data, the config's `fixedRateExchangeAddress`, or a contract the Router at the
+  config's `routerFactoryAddress` approves (`isFixedRateContract`). It accepts a dispenser
+  only if it is the chain's `Dispenser`, the config's `dispenserAddress`, or approved by the
+  Router (`isDispenserContract`). nautilus asks the Router only about other contracts. It
+  keeps an approval for the process and asks again after a refusal. A Router that cannot be
+  read refuses the contract.
+  `getPricingInfo()` skips any other `getFixedRates()` or `getDispensers()` entry, and throws
+  when nothing usable is left. Without a config it counts only the chain's own contracts
+  from Ocean's address data, so on a chain ocean.js does not know it throws. Pass the
+  config there.
   `exchangeAddressOf()` and `dispenserAddressOf()` throw for any other contract, so `order()`
   approves nothing for it. `publish()`, `completePublish()` and `edit()` refuse new pricing on
   any other contract before any transaction. For a custom deployment, set the two addresses
-  in the config.
+  or the Router in the config.
 
 **New**
 
 - `PricingInfo.exchangeAddress` and `PricingInfo.dispenserAddress`.
-- `exchangeAddressOf(pricing, config)` and `dispenserAddressOf(pricing, config)`, which
-  resolve them, fall back to the config and refuse unknown contracts.
+- `exchangeAddressOf(pricing, config, signer)` and
+  `dispenserAddressOf(pricing, config, signer)`, which resolve them, fall back to the config
+  and refuse contracts nautilus does not use.
+- `isUsablePricingContract(kind, address, config, signer)`, which tells whether nautilus
+  uses an exchange or dispenser.

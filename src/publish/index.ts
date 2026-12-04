@@ -26,6 +26,7 @@ import {
   ZERO_ADDRESS
 } from '@oceanprotocol/lib'
 import {
+  Interface,
   isError,
   parseUnits,
   type Signer,
@@ -48,12 +49,7 @@ import { redactPointer } from '../remote/redact.js'
 import type { DdoSigner } from '../signing/vc.js'
 import { METADATA_EVENT_TOPICS } from '../utils/contracts.js'
 import { errorMessage } from '../utils/http.js'
-import {
-  getChainContracts,
-  knownDispensers,
-  knownExchanges,
-  sameAddress
-} from '../utils/index.js'
+import { getChainContracts, sameAddress } from '../utils/index.js'
 import {
   guardOf,
   NonceGuardError,
@@ -65,6 +61,10 @@ import {
   withSendFailure
 } from '../utils/nonceGuard.js'
 import { confirmTransaction } from '../utils/order.js'
+import {
+  isUsablePricingContract,
+  type PricingContract
+} from '../utils/pricing.js'
 import {
   assertCiphertextOf,
   assertEncryptedMetadata,
@@ -324,7 +324,15 @@ export async function createPricingForDatatoken(params: {
   return confirmTransaction('createPricing', response, signer, datatokenAddress)
 }
 
-/** Refuses new pricing that nautilus could not read or sell from, before any transaction. */
+/**
+ * Refuses new pricing that nautilus could not read or sell from, before any transaction.
+ *
+ * The exchange or dispenser must be one nautilus uses (see `isUsablePricingContract`).
+ * On a `FixedPriceEnterprise` the base token must be one its `EnterpriseFeeCollector`
+ * allows: for the chain's own, the collector comes from Ocean's address data; any other
+ * exchange except the chain's `FixedPrice` is asked for its `enterpriseFeeCollector()`,
+ * and one without it is not checked.
+ */
 export async function assertPricingUsable(params: {
   signer: Signer
   chainConfig: Config
@@ -333,6 +341,27 @@ export async function assertPricingUsable(params: {
   const { signer, chainConfig, services } = params
   const chain = getChainContracts(Number(chainConfig.chainId))
   const checked = new Map<string, Promise<boolean>>()
+  const collectors = new Map<string, Promise<string | undefined>>()
+
+  const usable = async (
+    kind: PricingContract,
+    address: string,
+    name: string | undefined
+  ) => {
+    try {
+      return await isUsablePricingContract(
+        kind,
+        address,
+        chainConfig,
+        signer,
+        chain
+      )
+    } catch (error) {
+      throw new Error(
+        `Service ${name}: ${endSentence(errorMessage(error))} Nothing was sent.`
+      )
+    }
+  }
 
   for (const service of services) {
     const name = service.name || service.id
@@ -343,14 +372,9 @@ export async function assertPricingUsable(params: {
         (pricing.dispenserParams as { dispenserAddress?: string } | undefined)
           ?.dispenserAddress ?? chainConfig.dispenserAddress
 
-      if (
-        dispenser &&
-        !knownDispensers(chainConfig, chain).some((known) =>
-          sameAddress(known, dispenser)
-        )
-      )
+      if (dispenser && !(await usable('dispenser', dispenser, name)))
         throw new Error(
-          `Service ${name} would get its dispenser on ${dispenser}, which is not this chain's Dispenser or the config's dispenserAddress. nautilus could not order from it. Nothing was sent. For a custom deployment, set dispenserAddress in the config.`
+          `Service ${name} would get its dispenser on ${dispenser}, which is not this chain's Dispenser, the config's dispenserAddress or a dispenser the config's Router approves. nautilus could not order from it. Nothing was sent. For a custom deployment, set dispenserAddress or routerFactoryAddress in the config.`
         )
       continue
     }
@@ -358,33 +382,52 @@ export async function assertPricingUsable(params: {
     const fre = pricing?.type === 'fixed' && pricing.freCreationParams
     if (!fre) continue
 
-    if (
-      !knownExchanges(chainConfig, chain).some((known) =>
-        sameAddress(known, fre.fixedRateAddress)
-      )
-    )
+    if (!(await usable('exchange', fre.fixedRateAddress, name)))
       throw new Error(
-        `Service ${name} would get its exchange on ${fre.fixedRateAddress}, which is not this chain's FixedPrice, FixedPriceEnterprise or the config's fixedRateExchangeAddress. nautilus could not price or order it. Nothing was sent. For a custom deployment, set fixedRateExchangeAddress in the config.`
+        `Service ${name} would get its exchange on ${fre.fixedRateAddress}, which is not this chain's FixedPrice, FixedPriceEnterprise, the config's fixedRateExchangeAddress or an exchange the config's Router approves. nautilus could not price or order it. Nothing was sent. For a custom deployment, set fixedRateExchangeAddress or routerFactoryAddress in the config.`
       )
 
-    if (!sameAddress(fre.fixedRateAddress, chain.fixedPriceEnterprise)) continue
+    if (sameAddress(fre.fixedRateAddress, chain.fixedPrice)) continue
 
     const token = fre.baseTokenAddress
     const fixedPrice = chain.fixedPrice
       ? `the chain's FixedPrice (${chain.fixedPrice})`
       : undefined
+    let collector: string | undefined
 
-    if (!chain.enterpriseFeeCollector)
-      throw new Error(
-        `Service ${name} is priced on FixedPriceEnterprise ${fre.fixedRateAddress}, but Ocean's address data lists no EnterpriseFeeCollector for chain ${chainConfig.chainId}, so base token ${token} cannot be checked. Nothing was sent. Use another fixedRateAddress${fixedPrice ? `, such as ${fixedPrice}` : ''}.`
-      )
+    if (sameAddress(fre.fixedRateAddress, chain.fixedPriceEnterprise)) {
+      collector = chain.enterpriseFeeCollector
 
-    const key = token.toLowerCase()
+      if (!collector)
+        throw new Error(
+          `Service ${name} is priced on FixedPriceEnterprise ${fre.fixedRateAddress}, but Ocean's address data lists no EnterpriseFeeCollector for chain ${chainConfig.chainId}, so base token ${token} cannot be checked. Nothing was sent. Use another fixedRateAddress${fixedPrice ? `, such as ${fixedPrice}` : ''}.`
+        )
+    } else {
+      const exchangeKey = fre.fixedRateAddress.toLowerCase()
+      let read = collectors.get(exchangeKey)
+
+      if (!read) {
+        read = enterpriseFeeCollectorOf(signer, fre.fixedRateAddress)
+        collectors.set(exchangeKey, read)
+      }
+
+      try {
+        collector = await read
+      } catch (error) {
+        throw new Error(
+          `Could not read whether exchange ${fre.fixedRateAddress} of service ${name} is a FixedPriceEnterprise with a base-token allowlist: ${endSentence(errorMessage(error))} Nothing was sent.`
+        )
+      }
+
+      if (!collector) continue
+    }
+
+    const key = `${collector}|${token}`.toLowerCase()
     let allowed = checked.get(key)
 
     if (!allowed) {
       allowed = new EnterpriseFeeCollectorContract(
-        chain.enterpriseFeeCollector,
+        collector,
         signer,
         chainConfig.chainId,
         chainConfig
@@ -397,15 +440,49 @@ export async function assertPricingUsable(params: {
       result = await allowed
     } catch (error) {
       throw new Error(
-        `Could not read whether EnterpriseFeeCollector ${chain.enterpriseFeeCollector} allows base token ${token} for service ${name}: ${endSentence(errorMessage(error))} Nothing was sent.`
+        `Could not read whether EnterpriseFeeCollector ${collector} allows base token ${token} for service ${name}: ${endSentence(errorMessage(error))} Nothing was sent.`
       )
     }
 
     if (!result)
       throw new Error(
-        `Service ${name} is priced in base token ${token} on FixedPriceEnterprise ${fre.fixedRateAddress}, but its EnterpriseFeeCollector (${chain.enterpriseFeeCollector}) does not allow that token. The exchange would be created, but every purchase would revert. Nothing was sent. Use a base token the collector allows${fixedPrice ? ` or ${fixedPrice} as fixedRateAddress` : ''}.`
+        `Service ${name} is priced in base token ${token} on FixedPriceEnterprise ${fre.fixedRateAddress}, but its EnterpriseFeeCollector (${collector}) does not allow that token. The exchange would be created, but every purchase would revert. Nothing was sent. Use a base token the collector allows${fixedPrice ? `, or set fixedRateAddress to ${fixedPrice}. The config's fixedRateExchangeAddress defaults to FixedPriceEnterprise, so pricing that takes it from the config lands here` : ''}.`
       )
   }
+}
+
+const ENTERPRISE_EXCHANGE = new Interface([
+  'function enterpriseFeeCollector() view returns (address)'
+])
+
+/** The exchange's `enterpriseFeeCollector()`, or `undefined` for an exchange without one. */
+async function enterpriseFeeCollectorOf(
+  signer: Signer,
+  exchange: string
+): Promise<string | undefined> {
+  let result: string
+
+  try {
+    result = await signer.call({
+      to: exchange,
+      data: ENTERPRISE_EXCHANGE.encodeFunctionData('enterpriseFeeCollector')
+    })
+  } catch (error) {
+    if (isError(error, 'CALL_EXCEPTION')) return undefined
+    throw error
+  }
+
+  let collector: unknown
+  try {
+    ;[collector] = ENTERPRISE_EXCHANGE.decodeFunctionResult(
+      'enterpriseFeeCollector',
+      result
+    )
+  } catch {
+    return undefined
+  }
+
+  return collector === ZERO_ADDRESS ? undefined : String(collector)
 }
 
 /**

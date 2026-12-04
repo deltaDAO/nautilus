@@ -79,7 +79,7 @@ export async function readExistingPricing(params: {
       )
 
     // An earlier publish may have used `FixedPriceEnterprise` or the plain `FixedPrice`.
-    const exchangeAddress = exchangeAddressOf(info, chainConfig)
+    const exchangeAddress = await exchangeAddressOf(info, chainConfig, signer)
     const exchange = new FixedRateExchange(
       exchangeAddress,
       signer,
@@ -107,7 +107,7 @@ export async function readExistingPricing(params: {
   }
 
   // On any other dispenser the datatoken reads as inactive with no owner.
-  const dispenserAddress = dispenserAddressOf(info, chainConfig)
+  const dispenserAddress = await dispenserAddressOf(info, chainConfig, signer)
   const status = await new Dispenser(
     dispenserAddress,
     signer,

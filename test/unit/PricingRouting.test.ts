@@ -23,7 +23,7 @@ import {
   unitsToAmount,
   ZERO_ADDRESS
 } from '@oceanprotocol/lib'
-import { formatUnits, type Signer } from 'ethers'
+import { formatUnits, getAddress, Interface, type Signer } from 'ethers'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { order } from '../../src/utils/order.js'
 import {
@@ -1098,5 +1098,366 @@ describe('pricing on contracts that are neither the chain’s nor the config’s
         }),
       new RegExp(`dispenser ${FOREIGN}, which is not this chain's Dispenser`)
     )
+  })
+})
+
+describe('contracts the config’s Router approves', () => {
+  const APPROVED = getAddress('0x00000000000000000000000000000000000000a1')
+  const UNAPPROVED = getAddress('0x00000000000000000000000000000000000000a2')
+  const ROUTER_READS = new Interface([
+    'function isFixedRateContract(address) view returns (bool)',
+    'function isDispenserContract(address) view returns (bool)'
+  ])
+
+  // The Router's answers are kept for the process, so each test gets a Router of its own.
+  let routers = 0
+  let config: Config
+  let routerDown: boolean
+  const call = vi.fn(async (tx: { to: string; data: string }) => {
+    if (routerDown) throw new Error('router rpc down')
+    const read = ROUTER_READS.parseTransaction({ data: tx.data })
+    if (!read || tx.to !== config.routerFactoryAddress)
+      throw new Error(`unexpected eth_call to ${tx.to}`)
+
+    const approved =
+      read.name === 'isFixedRateContract'
+        ? [APPROVED]
+        : [APPROVED, chainConfig.dispenserAddress]
+    return ROUTER_READS.encodeFunctionResult(read.name, [
+      approved.some(
+        (address) => address?.toLowerCase() === read.args[0].toLowerCase()
+      )
+    ])
+  })
+  const routerSigner = { ...signer, call } as unknown as Signer
+
+  beforeEach(() => {
+    routers += 1
+    config = {
+      ...chainConfig,
+      routerFactoryAddress: `0x${routers.toString(16).padStart(40, '0')}`
+    } as Config
+    routerDown = false
+    call.mockClear()
+  })
+
+  function mockChain(params: {
+    templateId?: number
+    fixedRates?: unknown[]
+    dispensers?: unknown[]
+    calls?: Record<string, unknown>
+  }) {
+    constructs(vi.mocked(Datatoken), {
+      getId: async () => params.templateId ?? 1,
+      getFixedRates: async () => params.fixedRates ?? [],
+      getDispensers: async () => params.dispensers ?? [],
+      getPublishingMarketFee: async () => publishMarketFee,
+      ...params.calls
+    })
+
+    const builtFor: string[] = []
+    vi.mocked(FixedRateExchange).mockImplementation(function (
+      this: void,
+      address: string
+    ) {
+      builtFor.push(address)
+      return {
+        getExchange: async () => exchange(),
+        calcBaseInGivenDatatokensOut: vi.fn(async () => ({
+          baseTokenAmount: '3',
+          oceanFeeAmount: '0',
+          marketFeeAmount: '0',
+          consumeMarketFeeAmount: '0'
+        })),
+        buyDatatokens: vi.fn(async () => ({
+          wait: async () => ({ hash: '0xbuy' })
+        }))
+      } as never
+    } as never)
+
+    return builtFor
+  }
+
+  const orderWith = (pricing: PricingInfo, price: OrderPrice) =>
+    order({
+      signer: routerSigner,
+      config,
+      pricing,
+      price,
+      serviceIndex: 0,
+      providerFees: signedProviderFee({ providerFeeAmount: '0' }),
+      consumer: CONSUMER
+    })
+
+  it('reads, prices and orders on an approved exchange (template 1)', async () => {
+    const startOrder = vi.fn(async () => ({
+      wait: async () => ({ hash: '0xorder' })
+    }))
+    const builtFor = mockChain({
+      fixedRates: [{ contractAddress: APPROVED, id: '0xlive' }],
+      calls: { startOrder }
+    })
+
+    const pricing = await getPricingInfo(routerSigner, DATATOKEN, config)
+    expect(pricing.exchangeAddress).to.equal(APPROVED)
+
+    await orderWith(pricing, await getOrderPrice(routerSigner, pricing, config))
+
+    expect(new Set(builtFor)).to.deep.equal(new Set([APPROVED]))
+    expect(vi.mocked(approve).mock.calls[0][4]).to.equal(APPROVED)
+    expect(startOrder).toHaveBeenCalledOnce()
+  })
+
+  it('orders from an approved dispenser (template 2)', async () => {
+    const buyFromDispenserAndOrder = vi
+      .fn()
+      .mockResolvedValue({ wait: async () => ({ hash: '0xreceipt' }) })
+    mockChain({
+      templateId: 2,
+      dispensers: [APPROVED],
+      calls: { buyFromDispenserAndOrder }
+    })
+
+    const pricing = await getPricingInfo(routerSigner, DATATOKEN, config)
+    expect(pricing.dispenserAddress).to.equal(APPROVED)
+
+    await orderWith(pricing, await getOrderPrice(routerSigner, pricing, config))
+
+    expect(buyFromDispenserAndOrder.mock.calls[0][2]).to.equal(APPROVED)
+  })
+
+  it('asks the Router once per contract', async () => {
+    mockChain({ fixedRates: [{ contractAddress: APPROVED, id: '0xlive' }] })
+
+    const pricing = await getPricingInfo(routerSigner, DATATOKEN, config)
+    await getPricingInfo(routerSigner, DATATOKEN, config)
+    await getOrderPrice(routerSigner, pricing, config)
+
+    expect(call).toHaveBeenCalledOnce()
+  })
+
+  it('does not ask the Router about the chain’s or the config’s own contracts', async () => {
+    mockChain({
+      fixedRates: [
+        { contractAddress: chainConfig.fixedRateExchangeAddress, id: '0xa' },
+        { contractAddress: PONTUSX_DEVNET_FIXED_PRICE, id: '0xb' }
+      ],
+      dispensers: [PONTUSX_DEVNET_DISPENSER]
+    })
+
+    await getPricingInfo(routerSigner, DATATOKEN, config)
+
+    expect(call).not.toHaveBeenCalled()
+  })
+
+  it('refuses an exchange and a dispenser the Router does not approve', async () => {
+    mockChain({
+      fixedRates: [{ contractAddress: UNAPPROVED, id: '0xother' }],
+      dispensers: [UNAPPROVED]
+    })
+
+    await expectThrowsAsync(
+      () => getPricingInfo(routerSigner, DATATOKEN, config),
+      new RegExp(
+        `no usable pricing.*exchange contract ${UNAPPROVED}, dispenser ${UNAPPROVED}.*routerFactoryAddress approves`,
+        'i'
+      )
+    )
+
+    await expectThrowsAsync(
+      () =>
+        orderWith(
+          {
+            schema: 'fixed',
+            templateId: 1,
+            datatokenAddress: DATATOKEN,
+            exchangeId: '0xother',
+            exchangeAddress: UNAPPROVED,
+            baseTokenAddress: BASE_TOKEN,
+            baseTokenDecimals: 18,
+            publishMarketFee
+          },
+          { total: '1' } as OrderPrice
+        ),
+      new RegExp(`on contract ${UNAPPROVED}, which is not.*Router approves`)
+    )
+    expect(vi.mocked(approve)).not.toHaveBeenCalled()
+  })
+
+  it('refuses when the Router cannot be read, before any approval', async () => {
+    routerDown = true
+    mockChain({ fixedRates: [{ contractAddress: APPROVED, id: '0xlive' }] })
+    const refused =
+      /Could not read from the Router at .* whether .* is a fixed-rate exchange it approves: router rpc down\./
+
+    await expectThrowsAsync(
+      () => getPricingInfo(routerSigner, DATATOKEN, config),
+      refused
+    )
+    await expectThrowsAsync(
+      () =>
+        orderWith(
+          {
+            schema: 'fixed',
+            templateId: 1,
+            datatokenAddress: DATATOKEN,
+            exchangeId: '0xlive',
+            exchangeAddress: APPROVED,
+            baseTokenAddress: BASE_TOKEN,
+            baseTokenDecimals: 18,
+            publishMarketFee
+          },
+          { total: '1' } as OrderPrice
+        ),
+      refused
+    )
+    expect(vi.mocked(approve)).not.toHaveBeenCalled()
+  })
+
+  it('asks again after a failed read', async () => {
+    routerDown = true
+    mockChain({ fixedRates: [{ contractAddress: APPROVED, id: '0xlive' }] })
+    await expectThrowsAsync(
+      () => getPricingInfo(routerSigner, DATATOKEN, config),
+      /router rpc down/
+    )
+
+    routerDown = false
+    const pricing = await getPricingInfo(routerSigner, DATATOKEN, config)
+
+    expect(pricing.exchangeAddress).to.equal(APPROVED)
+  })
+
+  it('uses a known exchange when the Router cannot be read about another entry', async () => {
+    routerDown = true
+    mockChain({
+      fixedRates: [
+        { contractAddress: UNAPPROVED, id: '0xother' },
+        { contractAddress: PONTUSX_DEVNET_FIXED_PRICE, id: '0xlive' }
+      ]
+    })
+
+    const pricing = await getPricingInfo(routerSigner, DATATOKEN, config)
+
+    expect(pricing.exchangeAddress).to.equal(PONTUSX_DEVNET_FIXED_PRICE)
+  })
+
+  it('asks again after a refusal', async () => {
+    mockChain({ fixedRates: [{ contractAddress: UNAPPROVED, id: '0xother' }] })
+
+    for (let attempt = 0; attempt < 2; attempt++)
+      await expectThrowsAsync(
+        () => getPricingInfo(routerSigner, DATATOKEN, config),
+        /no usable pricing/i
+      )
+
+    expect(call).toHaveBeenCalledTimes(2)
+  })
+
+  it('asks no Router when the signer is on another chain than the config', async () => {
+    mockChain({ fixedRates: [{ contractAddress: APPROVED, id: '0xlive' }] })
+    const elsewhere = {
+      ...routerSigner,
+      call,
+      provider: { getNetwork: async () => ({ chainId: 10n }) }
+    } as unknown as Signer
+
+    await expectThrowsAsync(
+      () => getPricingInfo(elsewhere, DATATOKEN, config),
+      /signer is on chain 10, but the config is for chain 32456/
+    )
+    expect(call).not.toHaveBeenCalled()
+  })
+
+  it('without routerFactoryAddress, asks no Router and refuses', async () => {
+    mockChain({ fixedRates: [{ contractAddress: APPROVED, id: '0xlive' }] })
+
+    await expectThrowsAsync(
+      () => getPricingInfo(routerSigner, DATATOKEN, chainConfig),
+      /no usable pricing/i
+    )
+    expect(call).not.toHaveBeenCalled()
+  })
+})
+
+describe('a chain ocean.js does not know, with the contracts in the config', () => {
+  const CUSTOM_EXCHANGE = getAddress(
+    '0x00000000000000000000000000000000000000b1'
+  )
+  const CUSTOM_DISPENSER = getAddress(
+    '0x00000000000000000000000000000000000000b2'
+  )
+  const config = {
+    chainId: 4242424242,
+    fixedRateExchangeAddress: CUSTOM_EXCHANGE,
+    dispenserAddress: CUSTOM_DISPENSER
+  } as Config
+
+  it('reads, prices and orders on the config’s exchange', async () => {
+    const startOrder = vi.fn(async () => ({
+      wait: async () => ({ hash: '0xorder' })
+    }))
+    constructs(vi.mocked(Datatoken), {
+      getId: async () => 1,
+      getFixedRates: async () => [
+        { contractAddress: CUSTOM_EXCHANGE, id: '0xlive' }
+      ],
+      getDispensers: async () => [],
+      getPublishingMarketFee: async () => publishMarketFee,
+      startOrder
+    })
+    constructs(vi.mocked(FixedRateExchange), {
+      getExchange: async () => exchange(),
+      calcBaseInGivenDatatokensOut: async () => ({
+        baseTokenAmount: '2',
+        oceanFeeAmount: '0',
+        marketFeeAmount: '0',
+        consumeMarketFeeAmount: '0'
+      }),
+      buyDatatokens: async () => ({ wait: async () => ({ hash: '0xbuy' }) })
+    })
+
+    const pricing = await getPricingInfo(signer, DATATOKEN, config)
+    expect(pricing.exchangeAddress).to.equal(CUSTOM_EXCHANGE)
+
+    await order({
+      signer,
+      config,
+      pricing,
+      price: await getOrderPrice(signer, pricing, config),
+      serviceIndex: 0,
+      providerFees: signedProviderFee({ providerFeeAmount: '0' }),
+      consumer: CONSUMER
+    })
+
+    expect(vi.mocked(approve).mock.calls[0][4]).to.equal(CUSTOM_EXCHANGE)
+    expect(startOrder).toHaveBeenCalledOnce()
+  })
+
+  it('orders from the config’s dispenser', async () => {
+    const buyFromDispenserAndOrder = vi
+      .fn()
+      .mockResolvedValue({ wait: async () => ({ hash: '0xreceipt' }) })
+    constructs(vi.mocked(Datatoken), {
+      getId: async () => 2,
+      getFixedRates: async () => [],
+      getDispensers: async () => [CUSTOM_DISPENSER],
+      getPublishingMarketFee: async () => publishMarketFee,
+      buyFromDispenserAndOrder
+    })
+
+    const pricing = await getPricingInfo(signer, DATATOKEN, config)
+
+    await order({
+      signer,
+      config,
+      pricing,
+      price: await getOrderPrice(signer, pricing, config),
+      serviceIndex: 0,
+      providerFees: signedProviderFee({ providerFeeAmount: '0' }),
+      consumer: CONSUMER
+    })
+
+    expect(buyFromDispenserAndOrder.mock.calls[0][2]).to.equal(CUSTOM_DISPENSER)
   })
 })

@@ -224,7 +224,8 @@ export async function order(request: OrderRequest): Promise<OrderResult> {
  * Every check `order()` runs before its first approval, without sending anything: the
  * provider fee's signature, the caller's consent to it (`maxProviderFee` /
  * `confirmProviderFees`, which may ask the callback), pricing that can be ordered, and the
- * payer. Throws what `order()` would throw for the same request. Reads no chain.
+ * payer. Throws what `order()` would throw for the same request. Reads no chain, except
+ * the Router for an exchange or dispenser outside the chain's and the config's.
  *
  * `compute()` runs it for every input before it funds escrow, so an input that cannot be
  * ordered is refused before anything is spent. Not exported from the package.
@@ -243,7 +244,7 @@ export async function checkOrder(
     request
   )
 
-  const route = routeOf(request)
+  const route = await routeOf(request)
   const allowances = allowancesFor(request, route)
   const payer = await payingAccount(request.signer, request.payer)
 
@@ -292,8 +293,8 @@ type OrderRoute =
     }
 
 /** Checks that the pricing can be ordered at all, before anything is approved. */
-function routeOf(request: OrderRequest): OrderRoute {
-  const { config, pricing, price } = request
+async function routeOf(request: OrderRequest): Promise<OrderRoute> {
+  const { config, pricing, price, signer } = request
   const atomic = ATOMIC_ORDER_TEMPLATES.has(pricing.templateId)
 
   switch (pricing.schema) {
@@ -311,7 +312,7 @@ function routeOf(request: OrderRequest): OrderRoute {
       return {
         schema: 'fixed',
         atomic,
-        exchangeAddress: exchangeAddressOf(pricing, config),
+        exchangeAddress: await exchangeAddressOf(pricing, config, signer),
         exchangeId: pricing.exchangeId,
         baseTokenAddress: pricing.baseTokenAddress,
         // The exchange pays its swap fee to whichever address the order names. That
@@ -325,7 +326,7 @@ function routeOf(request: OrderRequest): OrderRoute {
       return {
         schema: 'free',
         atomic,
-        dispenserAddress: dispenserAddressOf(pricing, config)
+        dispenserAddress: await dispenserAddressOf(pricing, config, signer)
       }
     default:
       throw new Error(

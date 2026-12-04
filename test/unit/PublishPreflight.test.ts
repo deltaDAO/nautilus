@@ -11,7 +11,13 @@
  * also pin the thing that makes it affordable: it costs no extra node round trip.
  */
 import type { StorageObject } from '@oceanprotocol/lib'
-import { FetchRequest, FetchResponse, makeError, Wallet } from 'ethers'
+import {
+  FetchRequest,
+  FetchResponse,
+  Interface,
+  makeError,
+  Wallet
+} from 'ethers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PublishedNotIndexed } from '../../src/@types/Publish.js'
 import {
@@ -152,6 +158,54 @@ const enterprise = vi.hoisted(() => ({
   exchange: undefined as string | undefined,
   allowed: [] as string[]
 }))
+
+/** What the Router and exchanges answer to `eth_call`, when a test sets it. */
+const reads = vi.hoisted(() => ({
+  routerApproves: [] as string[],
+  routerDown: false,
+  /** Exchange → its `enterpriseFeeCollector()`; any other exchange reverts. */
+  collectors: {} as Record<string, string>
+}))
+
+const ROUTER_READS = new Interface([
+  'function isFixedRateContract(address) view returns (bool)',
+  'function isDispenserContract(address) view returns (bool)'
+])
+const ENTERPRISE_READS = new Interface([
+  'function enterpriseFeeCollector() view returns (address)'
+])
+
+async function answerCall(tx: { to: string; data: string }): Promise<string> {
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+  const enterprise = ENTERPRISE_READS.parseTransaction({ data: tx.data })
+
+  if (enterprise) {
+    const collector = Object.entries(reads.collectors).find(([exchange]) =>
+      same(exchange, tx.to)
+    )?.[1]
+    if (!collector)
+      throw makeError('execution reverted', 'CALL_EXCEPTION', {
+        action: 'call',
+        data: '0x',
+        reason: null,
+        transaction: tx,
+        invocation: null,
+        revert: null
+      })
+    return ENTERPRISE_READS.encodeFunctionResult('enterpriseFeeCollector', [
+      collector
+    ])
+  }
+
+  if (reads.routerDown) throw new Error('router rpc down')
+
+  const read = ROUTER_READS.parseTransaction({ data: tx.data })
+  if (!read) throw new Error(`unexpected eth_call to ${tx.to}`)
+
+  return ROUTER_READS.encodeFunctionResult(read.name, [
+    reads.routerApproves.some((address) => same(address, read.args[0]))
+  ])
+}
 
 vi.mock('../../src/utils/index.js', async (importOriginal) => {
   const actual =
@@ -322,7 +376,8 @@ async function createNautilus(
     getTransactionReceipt: async (hash: string) =>
       nftState.receipts[hash] ? { hash, ...nftState.receipts[hash] } : null,
     getTransaction: async (hash: string) =>
-      nftState.pendingTxs.includes(hash) ? { hash, blockNumber: null } : null
+      nftState.pendingTxs.includes(hash) ? { hash, blockNumber: null } : null,
+    call: answerCall
   } as never)
 
   const nautilus = await Nautilus.create(signer, {
@@ -374,6 +429,9 @@ beforeEach(() => {
   nftState.pendingTxs = []
   enterprise.exchange = undefined
   enterprise.allowed = []
+  reads.routerApproves = []
+  reads.routerDown = false
+  reads.collectors = {}
   freeDispenser.owner = SIGNER_ADDRESS
   freeDispenser.paymentCollector = SIGNER_ADDRESS
   vi.mocked(writeMetadata).mockImplementation(
@@ -2541,7 +2599,7 @@ describe('new pricing nautilus could not read or sell from', () => {
 
   describe('an exchange contract that is neither the chain’s nor the config’s', () => {
     const refused = new RegExp(
-      `exchange on ${FOREIGN}, which is not this chain's.*Nothing was sent.*set fixedRateExchangeAddress in the config`
+      `exchange on ${FOREIGN}, which is not this chain's.*Router approves.*Nothing was sent.*set fixedRateExchangeAddress or routerFactoryAddress in the config`
     )
 
     it('publish mints nothing', async () => {
@@ -2590,6 +2648,95 @@ describe('new pricing nautilus could not read or sell from', () => {
     })
   })
 
+  describe('a contract the config’s Router approves', () => {
+    // Each test its own address: the Router's answers are kept for the process.
+    it('publish accepts an exchange set only as the pricing’s fixedRateAddress', async () => {
+      const approved = '0x000000000000000000000000000000000000a001'
+      reads.routerApproves = [approved]
+      const { nautilus } = await createNautilus()
+
+      await nautilus.publish(assetWith(paidService(approved)))
+
+      expect(vi.mocked(createNftWithService)).toHaveBeenCalledOnce()
+    })
+
+    it('publish accepts a dispenser set only in the dispenser parameters', async () => {
+      const approved = '0x000000000000000000000000000000000000a002'
+      reads.routerApproves = [approved]
+      const { nautilus } = await createNautilus()
+      const free = service()
+      free.pricing = {
+        type: 'free',
+        dispenserParams: { dispenserAddress: approved } as never
+      }
+
+      await nautilus.publish(assetWith(free))
+
+      expect(vi.mocked(createNftWithService)).toHaveBeenCalledOnce()
+    })
+
+    it('publish mints nothing when the Router cannot be read', async () => {
+      reads.routerDown = true
+      const { nautilus } = await createNautilus()
+
+      await expectThrowsAsync(
+        () =>
+          nautilus.publish(
+            assetWith(paidService('0x000000000000000000000000000000000000a003'))
+          ),
+        /Could not read from the Router at .* whether 0x0+a003 is a fixed-rate exchange it approves: router rpc down\..*Nothing was sent\./
+      )
+      expectNothingSent()
+    })
+
+    it('asks no Router about the chain’s or the config’s own contracts', async () => {
+      reads.routerDown = true
+      const { nautilus } = await createNautilus({
+        config: { fixedRateExchangeAddress: FOREIGN }
+      })
+
+      await nautilus.publish(assetWith(paidService(FOREIGN)))
+
+      expect(vi.mocked(createNftWithService)).toHaveBeenCalledOnce()
+    })
+  })
+
+  describe('a FixedPriceEnterprise deployment outside the address data', () => {
+    const CUSTOM_ENTERPRISE = '0x000000000000000000000000000000000000ce0e'
+
+    beforeEach(() => {
+      reads.collectors = {
+        [CUSTOM_ENTERPRISE]: '0x00000000000000000000000000000000000000c0'
+      }
+    })
+
+    it('publish mints nothing for a base token its collector does not allow', async () => {
+      const { nautilus } = await createNautilus({
+        config: { fixedRateExchangeAddress: CUSTOM_ENTERPRISE }
+      })
+
+      await expectThrowsAsync(
+        () => nautilus.publish(assetWith(paidService(CUSTOM_ENTERPRISE))),
+        new RegExp(
+          `base token ${BASE_TOKEN} on FixedPriceEnterprise ${CUSTOM_ENTERPRISE}, but its EnterpriseFeeCollector \\(0x0+c0\\) does not allow`,
+          'i'
+        )
+      )
+      expectNothingSent()
+    })
+
+    it('publish goes ahead when its collector allows the token', async () => {
+      enterprise.allowed = [BASE_TOKEN]
+      const { nautilus } = await createNautilus({
+        config: { fixedRateExchangeAddress: CUSTOM_ENTERPRISE }
+      })
+
+      await nautilus.publish(assetWith(paidService(CUSTOM_ENTERPRISE)))
+
+      expect(vi.mocked(createNftWithService)).toHaveBeenCalledOnce()
+    })
+  })
+
   it('refuses a dispenser that is neither the chain’s nor the config’s', async () => {
     const { nautilus } = await createNautilus()
     const free = service()
@@ -2601,7 +2748,7 @@ describe('new pricing nautilus could not read or sell from', () => {
     await expectThrowsAsync(
       () => nautilus.publish(assetWith(free)),
       new RegExp(
-        `dispenser on ${FOREIGN}, which is not this chain's.*set dispenserAddress in the config`
+        `dispenser on ${FOREIGN}, which is not this chain's.*set dispenserAddress or routerFactoryAddress in the config`
       )
     )
     expectNothingSent()

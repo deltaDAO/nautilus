@@ -8,7 +8,7 @@ import {
   EnterpriseFeeCollectorContract,
   type FreCreationParams
 } from '@oceanprotocol/lib'
-import { Wallet } from 'ethers'
+import { Interface, makeError, type Signer, Wallet } from 'ethers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PricingConfigWithoutOwner } from '../../src/@types/Publish.js'
 import { assertPricingUsable } from '../../src/publish/index.js'
@@ -163,6 +163,136 @@ describe('base token allowlist of FixedPriceEnterprise', () => {
       () => check(fixed(OCEAN)),
       /lists no EnterpriseFeeCollector.*Nothing was sent/
     )
+    expect(vi.mocked(EnterpriseFeeCollectorContract)).not.toHaveBeenCalled()
+  })
+})
+
+describe('exchanges outside the address data', () => {
+  const CUSTOM_EXCHANGE = '0x00000000000000000000000000000000000000c1'
+  const CUSTOM_COLLECTOR = '0x00000000000000000000000000000000000000c2'
+  const ENTERPRISE_READS = new Interface([
+    'function enterpriseFeeCollector() view returns (address)'
+  ])
+
+  /** `collector` answers `enterpriseFeeCollector()`; `undefined` reverts, an Error fails. */
+  function signerWith(collector: string | Error | undefined) {
+    return {
+      call: vi.fn(async (tx: { to: string; data: string }) => {
+        if (collector instanceof Error) throw collector
+        if (!collector)
+          throw makeError('execution reverted', 'CALL_EXCEPTION', {
+            action: 'call',
+            data: '0x',
+            reason: null,
+            transaction: tx,
+            invocation: null,
+            revert: null
+          })
+        return ENTERPRISE_READS.encodeFunctionResult('enterpriseFeeCollector', [
+          collector
+        ])
+      })
+    } as unknown as Signer & { call: ReturnType<typeof vi.fn> }
+  }
+
+  function checkWith(
+    custom: Signer,
+    config: Record<string, unknown>,
+    ...services: unknown[]
+  ) {
+    return assertPricingUsable({
+      signer: custom,
+      chainConfig: config as never,
+      services: services as never
+    })
+  }
+
+  const opSepolia = {
+    chainId: OP_SEPOLIA,
+    fixedRateExchangeAddress: CUSTOM_EXCHANGE
+  }
+
+  it('checks a FixedPriceEnterprise from the config against its own collector', async () => {
+    await expectThrowsAsync(
+      () =>
+        checkWith(
+          signerWith(CUSTOM_COLLECTOR),
+          opSepolia,
+          fixed(WETH, CUSTOM_EXCHANGE)
+        ),
+      new RegExp(
+        `FixedPriceEnterprise ${CUSTOM_EXCHANGE}, but its EnterpriseFeeCollector \\(${CUSTOM_COLLECTOR}\\) does not allow`,
+        'i'
+      )
+    )
+
+    await checkWith(
+      signerWith(CUSTOM_COLLECTOR),
+      opSepolia,
+      fixed(OCEAN, CUSTOM_EXCHANGE)
+    )
+    expect(
+      vi
+        .mocked(EnterpriseFeeCollectorContract)
+        .mock.calls.map((call) => String(call[0]).toLowerCase())
+    ).to.deep.equal([CUSTOM_COLLECTOR, CUSTOM_COLLECTOR])
+  })
+
+  it('does not check an exchange without enterpriseFeeCollector()', async () => {
+    await checkWith(
+      signerWith(undefined),
+      opSepolia,
+      fixed(WETH, CUSTOM_EXCHANGE)
+    )
+
+    expect(vi.mocked(EnterpriseFeeCollectorContract)).not.toHaveBeenCalled()
+  })
+
+  it('does not check an exchange whose answer is not an address', async () => {
+    const custom = {
+      call: vi.fn(async () => '0x1234')
+    } as unknown as Signer
+
+    await checkWith(custom, opSepolia, fixed(WETH, CUSTOM_EXCHANGE))
+
+    expect(vi.mocked(EnterpriseFeeCollectorContract)).not.toHaveBeenCalled()
+  })
+
+  it('asks the chain’s own FixedPrice nothing', async () => {
+    const custom = signerWith(new Error('must not be read'))
+
+    await checkWith(custom, { chainId: OP_SEPOLIA }, fixed(WETH, FIXED_PRICE))
+
+    expect(custom.call).not.toHaveBeenCalled()
+  })
+
+  it('refuses when the exchange cannot be read', async () => {
+    await expectThrowsAsync(
+      () =>
+        checkWith(
+          signerWith(new Error('rpc down')),
+          opSepolia,
+          fixed(OCEAN, CUSTOM_EXCHANGE)
+        ),
+      /Could not read whether exchange .* is a FixedPriceEnterprise .*rpc down\. Nothing was sent\./
+    )
+  })
+
+  it('passes a chain ocean.js does not know, with the contracts in the config', async () => {
+    const custom = {
+      chainId: 4242424242,
+      fixedRateExchangeAddress: CUSTOM_EXCHANGE,
+      dispenserAddress: '0x00000000000000000000000000000000000000c3',
+      nftFactoryAddress: '0x00000000000000000000000000000000000000c4'
+    }
+
+    await checkWith(
+      signerWith(undefined),
+      custom,
+      fixed(WETH, CUSTOM_EXCHANGE),
+      service({ type: 'free' })
+    )
+
     expect(vi.mocked(EnterpriseFeeCollectorContract)).not.toHaveBeenCalled()
   })
 })

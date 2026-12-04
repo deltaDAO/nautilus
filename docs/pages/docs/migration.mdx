@@ -40,7 +40,14 @@ Creating the exchange works in any base token, but every purchase in another one
 On Ethereum mainnet and Optimism the collector allows native USDC but not OCEAN or WETH. On
 Sepolia and OP Sepolia it allows OCEAN. `publish()`, `completePublish()` and `edit()` now check
 the base token before any transaction. They refuse one the collector does not allow and name
-it. Price in an allowed token, or pass the plain `FixedPrice` as `fixedRateAddress`.
+it. Price in an allowed token, or pass the plain `FixedPrice` as `fixedRateAddress`. This
+is the one new default that can need a change on your side: OCEAN-priced assets on
+Ethereum mainnet and Optimism that take `fixedRateAddress` from the config are refused
+until you do one of the two.
+For the chain's own `FixedPriceEnterprise`, the collector comes from Ocean's address data.
+nautilus asks any other exchange, such as your own `FixedPriceEnterprise` deployment, for its
+`enterpriseFeeCollector()` and checks the token there. An exchange without that function,
+such as a plain `FixedPrice`, is not checked.
 
 ```ts
 import { ConfigHelper } from '@oceanprotocol/lib'
@@ -73,11 +80,25 @@ Free datatokens work the same way. `PricingInfo.dispenserAddress` is the dispens
 datatoken is registered on, and `order()` and `completePublish()` use it.
 `config.dispenserAddress` and its default are unchanged. New dispensers are created on it.
 
-nautilus now uses only the chain's `FixedPrice`, `FixedPriceEnterprise` and `Dispenser` from
-Ocean's address data, and the config's `fixedRateExchangeAddress` and `dispenserAddress`.
-`getPricingInfo()` skips pricing on any other contract, and `order()` refuses it. `publish()`,
+nautilus now uses these exchanges and dispensers only:
+
+- the chain's `FixedPrice`, `FixedPriceEnterprise` and `Dispenser` from Ocean's address data;
+- the config's `fixedRateExchangeAddress` and `dispenserAddress`;
+- a contract the Router at the config's `routerFactoryAddress` approves
+  (`isFixedRateContract`, `isDispenserContract`). `Nautilus.create` takes the Router from
+  `ConfigHelper` unless you pass one.
+
+nautilus asks the Router only about a contract outside the first two groups. It keeps an
+approval for the process and asks again after a refusal. When the Router cannot be read,
+nautilus refuses the contract. `getPricingInfo()` then still uses a usable entry on a known
+contract, and throws the Router's error only when nothing usable is left. `getPricingInfo()`
+skips pricing on any other contract, and `order()` refuses it. `publish()`,
 `completePublish()` and `edit()` refuse new pricing on any other contract before any
-transaction. For a custom deployment, set both addresses in the config.
+transaction. For a custom deployment, set the addresses or the Router in the config.
+
+`getPricingInfo()` called without a config counts only the chain's own contracts from
+Ocean's address data. It reads no config contract and asks no Router. On a chain ocean.js
+does not know, or for pricing on any other contract, it throws, so pass the config.
 
 ## Upgrading to 2.0.0-beta.4
 

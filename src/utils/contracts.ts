@@ -57,7 +57,7 @@ export async function editPrice(params: {
     { exchangeId: pricing.exchangeId, newPrice }
   )
 
-  const exchangeAddress = exchangeAddressOf(pricing, chainConfig)
+  const exchangeAddress = await exchangeAddressOf(pricing, chainConfig, signer)
 
   const exchange = new FixedRateExchange(
     exchangeAddress,
