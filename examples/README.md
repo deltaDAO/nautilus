@@ -58,8 +58,8 @@ the one in this checkout. You can point them at the published package instead; s
 
    Every other variable is optional and documented inline in `example.env`.
 
-   **Which network?** `OPSEPOLIA` takes the contract addresses from ocean.js's
-   `ConfigHelper`, so it needs only `OCEAN_NODE_URI` (and optionally `RPC_URL`). It assumes no
+   **Which network?** `OPSEPOLIA` takes the contract addresses from nautilus's
+   `getOceanConfig()`, so it needs only `OCEAN_NODE_URI` (and optionally `RPC_URL`). It assumes no
    payment token: set `PRICING_TOKEN_ADDRESS` and `PRICING_TOKEN_DECIMALS` for fixed prices
    (see [pricing](#pricing)). `LOCAL` is only the local docker stack on chain 8996; for any
    other chain use `CUSTOM` with `CHAIN_ID`, `RPC_URL` and `OCEAN_NODE_URI`, plus the contract
@@ -620,6 +620,10 @@ PRICING_FIXED_RATE="1"          # optional, default 1
 
 The paid examples (`publish:access-algorithm`, `publish:saas`) use it ahead of the
 network's EURAU/OCEAN configs; without any fixed config they publish for free and say so.
+
+This config creates its exchange on the network's `fixedRateExchangeAddress`. On `OPSEPOLIA`
+that is `FixedPriceEnterprise`, whose protocol fee for devEURAU is 1.9% (0.2% on the plain
+`FixedPrice`). To publish on `FixedPrice`, set `FIXED_RATE_EXCHANGE_ADDRESS` to its address.
 
 To check what an asset costs before buying it, run `npm start -- access:price <did>`.
 

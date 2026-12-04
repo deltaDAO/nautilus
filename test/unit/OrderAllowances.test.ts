@@ -48,6 +48,9 @@ vi.mock('@oceanprotocol/lib', async (importOriginal) => {
 })
 
 const EXCHANGE = '0x1111111111111111111111111111111111111111'
+/** The chain's own `FixedPrice` and `Dispenser` (ocean.js's address data), not the config's. */
+const OWN_EXCHANGE = '0x8372715D834d286c9aECE1AcD51Da5755B32D505'
+const OWN_DISPENSER = '0x5461b629E01f72E0A468931A36e039Eea394f9eA'
 const DISPENSER = '0x2222222222222222222222222222222222222222'
 const DATATOKEN = '0x3333333333333333333333333333333333333333'
 const BASE_TOKEN = '0x4444444444444444444444444444444444444444'
@@ -118,6 +121,7 @@ function fixed(
     templateId,
     datatokenAddress: DATATOKEN,
     exchangeId: '0xlive',
+    exchangeAddress: EXCHANGE,
     baseTokenAddress: BASE_TOKEN,
     baseTokenDecimals: 18,
     publishMarketFee
@@ -445,7 +449,7 @@ describe('order() checks everything before the first approval', () => {
     }
   )
 
-  it('refuses a chain config without the exchange before any approval', async () => {
+  it('refuses pricing that names no exchange contract on a chain config without one, before any approval', async () => {
     mockChain()
 
     await expectThrowsAsync(
@@ -456,7 +460,7 @@ describe('order() checks everything before the first approval', () => {
             ...chainConfig,
             fixedRateExchangeAddress: undefined
           } as never,
-          pricing: fixed(1, NO_PUBLISH_FEE),
+          pricing: { ...fixed(1, NO_PUBLISH_FEE), exchangeAddress: undefined },
           price,
           serviceIndex: 0,
           providerFees: providerFeeIn(FEE_TOKEN),
@@ -466,6 +470,55 @@ describe('order() checks everything before the first approval', () => {
       /no fixedRateExchangeAddress/
     )
     expect(approvals()).to.deep.equal([])
+  })
+
+  it("approves and buys on the exchange's own contract, not the config's (template 1)", async () => {
+    const { exchange } = mockChain()
+
+    await placeOrder({
+      ...fixed(1, NO_PUBLISH_FEE),
+      exchangeAddress: OWN_EXCHANGE
+    })
+
+    expect(approvals()[0]).to.deep.equal({
+      token: BASE_TOKEN,
+      spender: OWN_EXCHANGE,
+      amount: '10.5',
+      units: 'human'
+    })
+    expect(
+      vi.mocked(FixedRateExchange).mock.calls.map((call) => call[0])
+    ).to.deep.equal([OWN_EXCHANGE])
+    expect(exchange.buyDatatokens).toHaveBeenCalledOnce()
+  })
+
+  it("orders on the pricing's exchange contract with no fixedRateExchangeAddress in the config", async () => {
+    const { exchange } = mockChain()
+
+    await order({
+      signer,
+      config: { ...chainConfig, fixedRateExchangeAddress: undefined } as never,
+      pricing: { ...fixed(1, NO_PUBLISH_FEE), exchangeAddress: OWN_EXCHANGE },
+      price,
+      serviceIndex: 0,
+      providerFees: providerFeeIn(FEE_TOKEN),
+      consumer: CONSUMER,
+      ...ANY_FEE
+    })
+
+    expect(approvals()[0].spender).to.equal(OWN_EXCHANGE)
+    expect(exchange.buyDatatokens).toHaveBeenCalledOnce()
+  })
+
+  it("falls back to the config's exchange for pricing that names no contract", async () => {
+    mockChain()
+
+    await placeOrder({
+      ...fixed(1, NO_PUBLISH_FEE),
+      exchangeAddress: undefined
+    })
+
+    expect(approvals()[0].spender).to.equal(EXCHANGE)
   })
 
   it('refuses a fee with no collector before any approval', async () => {
@@ -488,7 +541,63 @@ describe('order() checks everything before the first approval', () => {
     expect(approvals()).to.deep.equal([])
   })
 
-  it('refuses a free order without a dispenser before approving the fees', async () => {
+  it("dispenses from the datatoken's own dispenser, not the config's (template 1)", async () => {
+    const { dispenser } = mockChain()
+
+    await placeOrder({
+      schema: 'free',
+      templateId: 1,
+      datatokenAddress: DATATOKEN,
+      dispenserAddress: OWN_DISPENSER,
+      publishMarketFee: NO_PUBLISH_FEE
+    })
+
+    expect(
+      vi.mocked(Dispenser).mock.calls.map((call) => call[0])
+    ).to.deep.equal([OWN_DISPENSER])
+    expect(dispenser.dispense).toHaveBeenCalledOnce()
+  })
+
+  it("names the datatoken's own dispenser in buyFromDispenserAndOrder (template 2)", async () => {
+    const { datatoken } = mockChain()
+
+    await placeOrder({
+      schema: 'free',
+      templateId: 2,
+      datatokenAddress: DATATOKEN,
+      dispenserAddress: OWN_DISPENSER,
+      publishMarketFee: NO_PUBLISH_FEE
+    })
+
+    const [, , dispenserAddress] = datatoken.buyFromDispenserAndOrder.mock
+      .calls[0] as unknown as [string, unknown, string]
+    expect(dispenserAddress).to.equal(OWN_DISPENSER)
+  })
+
+  it('orders a free datatoken on its own dispenser with no dispenserAddress in the config', async () => {
+    const { dispenser } = mockChain()
+
+    await order({
+      signer,
+      config: { ...chainConfig, dispenserAddress: undefined } as never,
+      pricing: {
+        schema: 'free',
+        templateId: 1,
+        datatokenAddress: DATATOKEN,
+        dispenserAddress: OWN_DISPENSER,
+        publishMarketFee: NO_PUBLISH_FEE
+      },
+      price,
+      serviceIndex: 0,
+      providerFees: providerFeeIn(FEE_TOKEN),
+      consumer: CONSUMER,
+      ...ANY_FEE
+    })
+
+    expect(dispenser.dispense).toHaveBeenCalledOnce()
+  })
+
+  it('refuses a free order naming no dispenser on a config without one, before approving the fees', async () => {
     mockChain()
 
     await expectThrowsAsync(

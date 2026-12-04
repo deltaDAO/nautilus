@@ -40,6 +40,18 @@ serviceBuilder.setPricing({ // [!code focus]
 }) // [!code focus]
 ```
 
+`fixedRateAddress` is the contract the new exchange is created on.
+`nautilus.getOceanConfig().fixedRateExchangeAddress` is the chain's `FixedPriceEnterprise`
+where Ocean's address data lists one, else its plain `FixedPrice`. The two charge different
+protocol fees. On `FixedPriceEnterprise`, `baseTokenAddress` must be a token its
+`EnterpriseFeeCollector` allows. On Ethereum mainnet and Optimism the collector allows native
+USDC but not OCEAN or WETH. `publish()` checks the token before any transaction and refuses
+one the collector does not allow. Another exchange is checked against the collector its
+`enterpriseFeeCollector()` returns, and not at all when it has none. `fixedRateAddress` must be
+the chain's `FixedPrice` or `FixedPriceEnterprise`, the config's `fixedRateExchangeAddress`,
+or an exchange the config's Router approves. `publish()` refuses any other.
+See [an unsupported network](/docs/guides/config#an-unsupported-network).
+
 ## Returns
 
 - Type: [`ServiceBuilder`](/docs/api/ServiceBuilder)

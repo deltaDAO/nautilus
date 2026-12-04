@@ -15,13 +15,19 @@ import {
 } from '@oceanprotocol/lib'
 import { getAddress, isAddress, parseUnits, type Signer } from 'ethers'
 import type { PricingConfigWithoutOwner } from '../@types/Publish.js'
-import type { PricingInfo } from '../utils/pricing.js'
+import {
+  dispenserAddressOf,
+  exchangeAddressOf,
+  type PricingInfo
+} from '../utils/pricing.js'
 
 /** A reused datatoken's pricing as read from chain, in human units. */
 export type ExistingPricing =
   | {
       schema: 'fixed'
       exchangeId: string
+      /** The exchange's contract, as the datatoken lists it. */
+      exchangeAddress: string
       exchangeOwner: string
       baseToken: string
       /** The rate, read with 18 decimals as the exchange stores it. */
@@ -34,6 +40,8 @@ export type ExistingPricing =
     }
   | {
       schema: 'free'
+      /** The dispenser contract, as the datatoken lists it. */
+      dispenserAddress: string
       active: boolean
       owner: string
       maxTokens: string
@@ -70,8 +78,10 @@ export async function readExistingPricing(params: {
         `Datatoken ${datatokenAddress} lists a fixed-rate exchange whose id could not be read.`
       )
 
+    // An earlier publish may have used `FixedPriceEnterprise` or the plain `FixedPrice`.
+    const exchangeAddress = await exchangeAddressOf(info, chainConfig, signer)
     const exchange = new FixedRateExchange(
-      chainConfig.fixedRateExchangeAddress as string,
+      exchangeAddress,
       signer,
       chainConfig.chainId,
       chainConfig
@@ -84,6 +94,7 @@ export async function readExistingPricing(params: {
     return {
       schema: 'fixed',
       exchangeId: info.exchangeId,
+      exchangeAddress,
       exchangeOwner: details.exchangeOwner,
       baseToken: details.baseToken,
       fixedRate: details.fixedRate,
@@ -95,8 +106,10 @@ export async function readExistingPricing(params: {
     }
   }
 
+  // On any other dispenser the datatoken reads as inactive with no owner.
+  const dispenserAddress = await dispenserAddressOf(info, chainConfig, signer)
   const status = await new Dispenser(
-    chainConfig.dispenserAddress as string,
+    dispenserAddress,
     signer,
     chainConfig.chainId,
     chainConfig
@@ -104,6 +117,7 @@ export async function readExistingPricing(params: {
 
   return {
     schema: 'free',
+    dispenserAddress,
     active: Boolean(status.active),
     owner: status.owner,
     maxTokens: status.maxTokens,
@@ -121,14 +135,20 @@ export async function readExistingPricing(params: {
  *
  * `owner` is the publisher. A dispenser created together with the NFT is owned by the
  * ERC721 factory, which deploys it, so `nftFactoryAddress` counts as the owner there.
+ *
+ * The contract counts too: the exchange's against the service's `fixedRateAddress`, the
+ * dispenser's against `dispenserAddress` when given.
  */
 export function pricingMismatches(params: {
   pricing: PricingConfigWithoutOwner | undefined
   existing: ExistingPricing
   owner: string
   nftFactoryAddress: string
+  /** The chain config's dispenser, which `publish()` creates dispensers on. */
+  dispenserAddress?: string
 }): string[] {
-  const { pricing, existing, owner, nftFactoryAddress } = params
+  const { pricing, existing, owner, nftFactoryAddress, dispenserAddress } =
+    params
 
   if (!pricing) return []
 
@@ -157,6 +177,12 @@ export function pricingMismatches(params: {
     // the exchange reports them with 18.
     const decimals = expected.datatokenDecimals ?? 18
 
+    if (!sameAddress(existing.exchangeAddress, expected.fixedRateAddress))
+      differs(
+        'the exchange contract',
+        existing.exchangeAddress,
+        expected.fixedRateAddress
+      )
     if (!sameAddress(existing.exchangeOwner, owner))
       differs('the exchange owner', existing.exchangeOwner, owner)
     if (!sameAddress(existing.baseToken, expected.baseTokenAddress))
@@ -193,6 +219,13 @@ export function pricingMismatches(params: {
   }
 
   if (!existing.active) mismatches.push('the dispenser is not active')
+  if (
+    dispenserAddress !== undefined &&
+    !sameAddress(existing.dispenserAddress, dispenserAddress)
+  )
+    mismatches.push(
+      `the dispenser contract is ${existing.dispenserAddress}, the chain config's dispenserAddress is ${dispenserAddress}`
+    )
   if (
     !sameAddress(existing.owner, owner) &&
     !sameAddress(existing.owner, nftFactoryAddress)

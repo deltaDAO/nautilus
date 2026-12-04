@@ -219,6 +219,7 @@ describe('createDatatokenForService pricing units', () => {
       owner,
       expect.objectContaining({
         owner,
+        fixedRateAddress: chainConfig.fixedRateExchangeAddress,
         fixedRate: parseUnits('10', 6).toString(),
         marketFee: parseUnits('0.01', 6).toString()
       })

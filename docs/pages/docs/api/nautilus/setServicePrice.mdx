@@ -26,6 +26,10 @@ config mints a new datatoken and so changes the service id.
 The fixed-rate exchange id is read from chain — v1 read it from the Ocean subgraph, which
 the current stack no longer runs.
 
+nautilus sets the rate on the contract the datatoken lists the exchange on
+(`FixedPriceEnterprise` or the plain `FixedPrice`), whatever `fixedRateExchangeAddress` the
+config names.
+
 ## Returns
 
 - Type: `TransactionReceipt`

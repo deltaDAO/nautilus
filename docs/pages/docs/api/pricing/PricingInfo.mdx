@@ -15,6 +15,8 @@ pricing.schema // 'fixed' | 'free' | 'none'
 pricing.templateId // 1 basic, 2 enterprise, 4 confidential EVM
 pricing.datatokenAddress
 pricing.exchangeId // set when schema is 'fixed'
+pricing.exchangeAddress // the exchange's contract
+pricing.dispenserAddress // set when schema is 'free'
 pricing.baseTokenAddress
 pricing.baseTokenDecimals
 pricing.publishMarketFee
@@ -26,8 +28,15 @@ pricing.publishMarketFee
 | `templateId` | `number` | Datatoken template: `1` basic, `2` enterprise, `4` confidential EVM. |
 | `datatokenAddress` | `string` | The token being priced. |
 | `exchangeId` | `string \| undefined` | Fixed-rate exchange id, when `schema` is `'fixed'`. |
+| `exchangeAddress` | `string \| undefined` | The contract the exchange is on, as the datatoken lists it (`FixedPriceEnterprise` or the plain `FixedPrice`). Quotes, orders and `editPrice` use it instead of `config.fixedRateExchangeAddress`. |
+| `dispenserAddress` | `string \| undefined` | The dispenser the datatoken is registered on, when `schema` is `'free'`. Orders use it instead of `config.dispenserAddress`. |
 | `baseTokenAddress` | `string \| undefined` | What the exchange charges in. |
 | `baseTokenDecimals` | `number \| undefined` | Decimals of that token. |
 | `publishMarketFee` | `PublishingMarketFee` | The publisher's market fee. |
+
+`exchangeAddressOf(pricing, config, signer)` and `dispenserAddressOf(pricing, config, signer)`
+resolve to these addresses, or the config's when the field is absent. Both reject when
+neither has one, and for a contract nautilus does not use (see
+[getPricingInfo](/docs/api/pricing/getPricingInfo)). The signer reads the Router.
 
 Replaces v1's `AccessDetails`. See [pricing](/docs/guides/pricing).

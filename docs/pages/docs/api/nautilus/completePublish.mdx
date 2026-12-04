@@ -52,9 +52,11 @@ the NFT exists without metadata.
    set `datatokenAddress` on each service then;
 5. reads the pricing of every reused datatoken that has some, and refuses unless it matches
    the service's pricing config: the scheme (`'fixed'` or `'free'`), the payment collector,
-   and for a fixed rate the exchange owner, base token, rate, market fee and its collector,
-   allowed consumer and `withMint`; for a dispenser that it is active, its owner,
-   `maxTokens`, `maxBalance`, allowed swapper and minting. `completePublish` never changes
+   and for a fixed rate the exchange contract (against `fixedRateAddress`), exchange owner,
+   base token, rate, market fee and its collector, allowed consumer and `withMint`; for a
+   dispenser its contract (against the config's `dispenserAddress`), that it is active, its
+   owner, `maxTokens`, `maxBalance`, allowed swapper and minting. Each one is read on the
+   contract the datatoken lists. `completePublish` never changes
    existing pricing. A mismatch on a datatoken matched only by creation order asks you to
    set `datatokenAddress` on each service instead;
 6. checks that the signer holds the NFT's `updateMetadata` permission, and `deployERC20`

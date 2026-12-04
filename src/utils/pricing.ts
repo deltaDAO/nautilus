@@ -16,8 +16,17 @@ import {
   ZERO_ADDRESS
 } from '@oceanprotocol/lib'
 import { Decimal } from 'decimal.js'
-import type { Signer } from 'ethers'
-import { getChainId } from './index.js'
+import { getAddress, Interface, isAddress, type Signer } from 'ethers'
+import { endSentence } from '../node/messages.js'
+import { errorMessage } from './http.js'
+import {
+  type ChainContracts,
+  getChainContracts,
+  getChainId,
+  knownDispensers,
+  knownExchanges,
+  sameAddress
+} from './index.js'
 
 export type PricingSchema = 'fixed' | 'free' | 'none'
 
@@ -28,6 +37,20 @@ export interface PricingInfo {
   datatokenAddress: string
   /** The *active* fixed-rate exchange, when `schema` is `'fixed'`. */
   exchangeId?: string
+  /**
+   * The contract `exchangeId` lives on, from its `getFixedRates()` entry; the id is unknown
+   * on any other. When absent, `config.fixedRateExchangeAddress` is used. Only the chain's
+   * `FixedPrice` and `FixedPriceEnterprise`, `config.fixedRateExchangeAddress` and
+   * exchanges the config's Router approves are accepted.
+   */
+  exchangeAddress?: string
+  /**
+   * The dispenser the datatoken is registered on, when `schema` is `'free'`; on any other
+   * the order reverts. When absent, `config.dispenserAddress` is used. Only the chain's
+   * `Dispenser`, `config.dispenserAddress` and dispensers the config's Router approves are
+   * accepted.
+   */
+  dispenserAddress?: string
   baseTokenAddress?: string
   baseTokenDecimals?: number
   publishMarketFee: PublishingMarketFee
@@ -91,9 +114,15 @@ export interface OrderPrice {
  * counts as fixed-rate pricing; a datatoken whose exchanges are all deactivated falls
  * through to its dispenser.
  *
+ * Entries on contracts nautilus does not use (see {@link isUsablePricingContract}) are
+ * skipped, and so are entries the Router could not be asked about. When nothing usable is
+ * left, this throws, with the Router's error if there was one.
+ *
  * @param config the chain config, as `Nautilus.getOceanConfig()` returns it. Without it,
- * the chain id is read from the signer, and a datatoken with fixed rates is reported as
- * `fixed` without its exchange being checked.
+ * the chain id is read from the signer, only the chain's contracts from Ocean's address
+ * data count (no config contracts, no Router), and the first usable fixed-rate entry is
+ * reported as `fixed` without checking that its exchange is active. On a chain ocean.js
+ * does not know, or for pricing on any other contract, pass the config.
  */
 export async function getPricingInfo(
   signer: Signer,
@@ -116,20 +145,49 @@ export async function getPricingInfo(
       datatoken.getPublishingMarketFee(datatokenAddress)
     ])
 
-  if (fixedRates?.length) {
-    // Without the exchange contract the entries cannot be resolved at all. Report the
-    // scheme as read and let `order()` fail on the missing base token, which names the
-    // real problem — falling through to 'none' here would blame the datatoken instead.
-    if (!config?.fixedRateExchangeAddress)
+  const chain = getChainContracts(Number(chainConfig.chainId))
+  // An entry naming no contract falls back to the config's.
+  let routerError: unknown
+  const usable = async (kind: PricingContract, address: string | undefined) => {
+    if (!address) return true
+    try {
+      return await isUsablePricingContract(
+        kind,
+        address,
+        chainConfig,
+        signer,
+        chain
+      )
+    } catch (error) {
+      routerError ??= error
+      return false
+    }
+  }
+
+  const rates = fixedRates ?? []
+  const ratesUsable = await Promise.all(
+    rates.map((row) => usable('exchange', extractExchangeAddress(row)))
+  )
+  const usableRates = rates.filter((_, index) => ratesUsable[index])
+
+  if (usableRates.length) {
+    // Without a config the entries are not resolved. Report the scheme as read and let
+    // `order()` fail on the missing base token, which names the real problem — falling
+    // through to 'none' here would blame the datatoken instead.
+    if (!config) {
+      const exchangeAddress = extractExchangeAddress(usableRates[0])
+
       return {
         schema: 'fixed',
         templateId: Number(templateId),
         datatokenAddress,
-        exchangeId: extractExchangeId(fixedRates[0]),
+        exchangeId: extractExchangeId(usableRates[0]),
+        ...(exchangeAddress ? { exchangeAddress } : {}),
         publishMarketFee
       }
+    }
 
-    const active = await findActiveExchange(signer, config, fixedRates)
+    const active = await findActiveExchange(signer, config, usableRates)
 
     // No *active* exchange is not fixed-rate pricing: fall through, because a dispenser
     // may well be live. Reporting 'fixed' on the strength of a deactivated exchange
@@ -140,19 +198,53 @@ export async function getPricingInfo(
         templateId: Number(templateId),
         datatokenAddress,
         exchangeId: active.exchangeId,
+        exchangeAddress: active.exchangeAddress,
         baseTokenAddress: active.exchange.baseToken,
         baseTokenDecimals: toDecimals(active.exchange.btDecimals),
         publishMarketFee
       }
   }
 
-  if (dispensers?.length)
+  const listedDispensers = (dispensers ?? []).filter(
+    (row): row is string => typeof row === 'string' && isAddress(row)
+  )
+  const dispensersUsable = await Promise.all(
+    listedDispensers.map((address) => usable('dispenser', address))
+  )
+  const dispenserAddress = pickDispenser(
+    listedDispensers.filter((_, index) => dispensersUsable[index]),
+    config
+  )
+
+  // Entries that are not addresses leave the config's dispenser as the fallback.
+  if (dispenserAddress || (dispensers?.length && !listedDispensers.length))
     return {
       schema: 'free',
       templateId: Number(templateId),
       datatokenAddress,
+      ...(dispenserAddress ? { dispenserAddress } : {}),
       publishMarketFee
     }
+
+  const foreign = [
+    ...new Set([
+      ...rates.flatMap((row, index) =>
+        ratesUsable[index]
+          ? []
+          : [`exchange contract ${extractExchangeAddress(row)}`]
+      ),
+      ...listedDispensers.flatMap((address, index) =>
+        dispensersUsable[index] ? [] : [`dispenser ${getAddress(address)}`]
+      )
+    ])
+  ]
+
+  if (routerError) throw routerError
+
+  if (foreign.length)
+    throw new Error(
+      `Datatoken ${datatokenAddress} has no usable pricing. It lists pricing on contracts nautilus does not use: ${foreign.join(', ')}. Nautilus uses the FixedPrice, FixedPriceEnterprise and Dispenser contracts of Ocean's address data, the config's fixedRateExchangeAddress and dispenserAddress, and contracts the Router at the config's routerFactoryAddress approves. For a custom deployment, set those in the config.`
+    )
 
   return {
     schema: 'none',
@@ -191,7 +283,7 @@ export async function getOrderPrice(
     }
 
   const exchange = new FixedRateExchange(
-    config.fixedRateExchangeAddress as string,
+    await exchangeAddressOf(pricing, config, signer),
     signer,
     config.chainId,
     config
@@ -229,35 +321,178 @@ export function hasReusableOrder(initialize: { validOrder?: string }): boolean {
   return Boolean(initialize?.validOrder)
 }
 
+/** `pricing.exchangeAddress`, else the config's; throws when neither is set or nautilus does not use the contract. */
+export async function exchangeAddressOf(
+  pricing: PricingInfo,
+  config: Config,
+  signer: Signer
+): Promise<string> {
+  const address = pricing.exchangeAddress || config.fixedRateExchangeAddress
+
+  if (!address)
+    throw new Error(
+      `Fixed-rate exchange ${pricing.exchangeId} of datatoken ${pricing.datatokenAddress} has no contract address: the datatoken did not name one, and the chain config has no fixedRateExchangeAddress, so it cannot be priced or ordered.`
+    )
+
+  if (!(await isUsablePricingContract('exchange', address, config, signer)))
+    throw new Error(
+      `Fixed-rate exchange ${pricing.exchangeId} of datatoken ${pricing.datatokenAddress} is on contract ${address}, which is not this chain's FixedPrice, FixedPriceEnterprise, the config's fixedRateExchangeAddress or an exchange the config's Router approves. Nautilus does not trade on it. For a custom deployment, set fixedRateExchangeAddress or routerFactoryAddress in the config.`
+    )
+
+  return address
+}
+
+/** `pricing.dispenserAddress`, else the config's; throws when neither is set or nautilus does not use the contract. */
+export async function dispenserAddressOf(
+  pricing: PricingInfo,
+  config: Config,
+  signer: Signer
+): Promise<string> {
+  const address = pricing.dispenserAddress || config.dispenserAddress
+
+  if (!address)
+    throw new Error(
+      `Datatoken ${pricing.datatokenAddress} names no dispenser contract, and the chain config has no dispenserAddress, so it cannot be ordered.`
+    )
+
+  if (!(await isUsablePricingContract('dispenser', address, config, signer)))
+    throw new Error(
+      `Datatoken ${pricing.datatokenAddress} names dispenser ${address}, which is not this chain's Dispenser, the config's dispenserAddress or a dispenser the config's Router approves. Nautilus does not order from it. For a custom deployment, set dispenserAddress or routerFactoryAddress in the config.`
+    )
+
+  return address
+}
+
+export type PricingContract = 'exchange' | 'dispenser'
+
+const ROUTER = new Interface([
+  'function isFixedRateContract(address) view returns (bool)',
+  'function isDispenserContract(address) view returns (bool)'
+])
+
+const routerApprovals = new Map<string, Promise<boolean>>()
+
 /**
- * The first *active* exchange on the datatoken.
+ * Whether nautilus prices and orders on this exchange or dispenser: the chain's own
+ * contract from Ocean's address data, the config's `fixedRateExchangeAddress` or
+ * `dispenserAddress`, or a contract the Router at `config.routerFactoryAddress` approves
+ * (`isFixedRateContract` / `isDispenserContract`).
+ *
+ * The Router is only asked about other contracts. An approval is kept for the process, a
+ * refusal is asked again next time. When the Router cannot be read, or the signer is on
+ * another chain than `config.chainId`, this throws.
+ */
+export async function isUsablePricingContract(
+  kind: PricingContract,
+  address: string,
+  config: Config,
+  signer: Signer,
+  chain: ChainContracts = getChainContracts(Number(config.chainId))
+): Promise<boolean> {
+  const known =
+    kind === 'exchange'
+      ? knownExchanges(config, chain)
+      : knownDispensers(config, chain)
+
+  if (known.some((entry) => sameAddress(entry, address))) return true
+
+  const router = config.routerFactoryAddress
+  if (!router || !isAddress(router) || !isAddress(address)) return false
+
+  const method =
+    kind === 'exchange' ? 'isFixedRateContract' : 'isDispenserContract'
+  const chainId = signer.provider
+    ? await getChainId(signer)
+    : Number(config.chainId)
+
+  if (chainId !== Number(config.chainId))
+    throw new Error(
+      `The signer is on chain ${chainId}, but the config is for chain ${config.chainId}, so nautilus does not ask the config's Router about ${address}.`
+    )
+
+  const key = [chainId, router, method, address].join('|').toLowerCase()
+  let approved = routerApprovals.get(key)
+
+  if (!approved) {
+    approved = signer
+      .call({ to: router, data: ROUTER.encodeFunctionData(method, [address]) })
+      .then((result) => ROUTER.decodeFunctionResult(method, result)[0] === true)
+    routerApprovals.set(key, approved)
+    const forget = () => routerApprovals.delete(key)
+    approved.then((ok) => ok || forget(), forget)
+  }
+
+  try {
+    return await approved
+  } catch (error) {
+    throw new Error(
+      `Could not read from the Router at ${router} whether ${address} is ${kind === 'exchange' ? 'a fixed-rate exchange' : 'a dispenser'} it approves: ${endSentence(errorMessage(error))} Nautilus does not use a contract it cannot check.`
+    )
+  }
+}
+
+/** The config's dispenser if the datatoken is registered on it, else the first one. */
+function pickDispenser(
+  addresses: string[],
+  config?: Config
+): string | undefined {
+  const usable = addresses.map((address) => getAddress(address))
+
+  return (
+    usable.find((address) => sameAddress(address, config?.dispenserAddress)) ??
+    usable[0]
+  )
+}
+
+/**
+ * The first *active* exchange on the datatoken, and the contract it lives on.
  *
  * `getFixedRates()` is a history, not a shortlist: deactivating an exchange leaves it
  * listed on the datatoken, so entry zero is regularly a dead one.
+ *
+ * Each id is read on its entry's own `contractAddress` (`FixedPrice` or
+ * `FixedPriceEnterprise`), else on `config.fixedRateExchangeAddress`.
  */
 async function findActiveExchange(
   signer: Signer,
   config: Config,
   rows: unknown[]
-): Promise<{ exchangeId: string; exchange: FixedPriceExchange } | undefined> {
-  const contract = new FixedRateExchange(
-    config.fixedRateExchangeAddress as string,
-    signer,
-    config.chainId,
-    config
-  )
+): Promise<
+  | {
+      exchangeId: string
+      exchangeAddress: string
+      exchange: FixedPriceExchange
+    }
+  | undefined
+> {
+  const contracts = new Map<string, FixedRateExchange>()
+  const contractAt = (address: string) => {
+    const key = address.toLowerCase()
+    let contract = contracts.get(key)
+
+    if (!contract) {
+      contract = new FixedRateExchange(address, signer, config.chainId, config)
+      contracts.set(key, contract)
+    }
+
+    return contract
+  }
 
   for (const row of rows) {
     const exchangeId = extractExchangeId(row)
     if (!exchangeId) continue
 
+    const exchangeAddress =
+      extractExchangeAddress(row) || config.fixedRateExchangeAddress
+    if (!exchangeAddress) continue
+
     // One unreadable row must not hide the others: an id this contract does not know
     // throws rather than answering.
-    const exchange = await contract
+    const exchange = await contractAt(exchangeAddress)
       .getExchange(exchangeId)
       .catch(() => undefined)
 
-    if (exchange?.active) return { exchangeId, exchange }
+    if (exchange?.active) return { exchangeId, exchangeAddress, exchange }
   }
 
   return undefined
@@ -336,6 +571,20 @@ function extractExchangeId(row: unknown): string | undefined {
       const value = record[key]
       if (typeof value === 'string' && value) return value
     }
+  }
+
+  return undefined
+}
+
+/** A `getFixedRates()` row's `contractAddress` (named or first tuple element), checksummed. */
+function extractExchangeAddress(row: unknown): string | undefined {
+  if (!row || typeof row !== 'object') return undefined
+
+  const record = row as Record<string, unknown>
+
+  for (const key of ['contractAddress', '0']) {
+    const value = record[key]
+    if (typeof value === 'string' && isAddress(value)) return getAddress(value)
   }
 
   return undefined

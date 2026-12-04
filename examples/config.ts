@@ -15,8 +15,8 @@ export enum Network {
   PONTUSXTEST = 'PONTUSXTEST',
   OASISSAPPHIRE = 'OASISSAPPHIRE',
   /**
-   * OP Sepolia (11155420), a public testnet. The contract addresses come from ocean.js's
-   * `ConfigHelper`, which ships this chain; only the ocean-node has to come from the
+   * OP Sepolia (11155420), a public testnet. The contract addresses come from
+   * `getOceanConfig()`, which ships this chain; only the ocean-node has to come from the
    * environment. No payment token is assumed: set `PRICING_TOKEN_*` for fixed prices.
    */
   OPSEPOLIA = 'OPSEPOLIA',
@@ -260,7 +260,7 @@ const CONTRACT_ENV = {
 
 /**
  * The contract addresses for a chain configured from the environment: each one from its
- * variable if set, otherwise from ocean.js's `ConfigHelper` defaults for that chain. Throws,
+ * variable if set, otherwise from `getOceanConfig()`'s defaults for that chain. Throws,
  * naming every missing variable, when neither has it.
  */
 function contractAddresses(
@@ -295,8 +295,8 @@ function contractAddresses(
 }
 
 /**
- * OP Sepolia: ocean.js's `ConfigHelper` defaults, which `Nautilus.create` merges in by chain
- * id, plus the ocean-node you use.
+ * OP Sepolia: `getOceanConfig()`'s defaults (fixed prices on `FixedPriceEnterprise`), which
+ * `Nautilus.create` merges in by chain id, plus the ocean-node you use.
  *
  * Deliberately **no** payment token. `ConfigHelper` lists an OCEAN `oceanTokenAddress` for
  * this chain; nautilus does not read it, and nothing here prices in it. Fixed prices use the

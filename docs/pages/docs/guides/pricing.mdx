@@ -41,6 +41,8 @@ console.log(price.total)
 | `templateId` | Datatoken template: `1` basic, `2` enterprise, `4` confidential EVM |
 | `datatokenAddress` | The token being priced |
 | `exchangeId` | The fixed-rate exchange id, when `schema` is `'fixed'` |
+| `exchangeAddress` | The contract the exchange is on, as the datatoken lists it |
+| `dispenserAddress` | The dispenser the datatoken is registered on, when `schema` is `'free'` |
 | `baseTokenAddress` | What the exchange charges in |
 | `baseTokenDecimals` | Decimals of that token |
 | `publishMarketFee` | The publisher's market fee |
@@ -79,6 +81,9 @@ fee and the provider fee. An ERC20 approval replaces the previous one rather tha
 it, so amounts that share a token and a spender get one allowance for their sum, and an
 allowance you already hold is not approved again. Every check (pricing, exchange, fee
 collectors, the provider fee) runs before the first approval.
+
+`order()` buys from the exchange contract in `pricing.exchangeAddress`, or the dispenser in
+`pricing.dispenserAddress`. When the field is absent, it uses the config's address.
 
 ## Charging a consume-market fee
 

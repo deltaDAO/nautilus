@@ -245,6 +245,35 @@ ocean.js's `ConfigHelper` ships defaults for a set of chains, among them
 `nautilus.getOceanConfig()` to see what you got. On a chain it does not know, supply the
 addresses yourself.
 
+`fixedRateExchangeAddress` defaults to the chain's `FixedPriceEnterprise` from Ocean's
+address data. Ocean Enterprise markets, the deltaDAO market among them, publish on that
+contract. On a chain whose data lists none, such as Pontus-X devnet, the default is
+`ConfigHelper`'s plain `FixedPrice`. `getOceanConfig(chainId)` applies the same default, and a
+`fixedRateExchangeAddress` you pass wins.
+
+The setting decides only where new fixed-rate pricing goes, and only when you pass it as the
+pricing's `fixedRateAddress`. nautilus prices, orders and reprices an existing exchange on the
+contract its datatoken lists. `FixedPriceEnterprise` charges the protocol fee that its
+`EnterpriseFeeCollector` sets per base token. On OP Sepolia with devEURAU that is 1.9%,
+against 0.2% on `FixedPrice`.
+
+`FixedPriceEnterprise` also sells only for base tokens its `EnterpriseFeeCollector` allows.
+Creating the exchange works in any base token, but every purchase in another one reverts. On
+Ethereum mainnet and Optimism the collector allows native USDC but not OCEAN or WETH. On
+Sepolia and OP Sepolia it allows OCEAN. `publish()`, `completePublish()` and `edit()` check the
+base token before any transaction and refuse one the collector does not allow. Price in an
+allowed token, or pass the plain `FixedPrice` as `fixedRateAddress`. For another exchange,
+such as your own `FixedPriceEnterprise` deployment, nautilus reads the collector from the
+exchange's `enterpriseFeeCollector()`. An exchange without that function is not checked.
+
+nautilus uses the chain's `FixedPrice`, `FixedPriceEnterprise` and `Dispenser` from Ocean's
+address data, the `fixedRateExchangeAddress` and `dispenserAddress` you pass, and any exchange
+or dispenser the Router at `routerFactoryAddress` approves. It asks the Router only about other contracts, keeps an approval for the process, and
+refuses a contract when the Router cannot be read. It
+skips existing pricing on any other contract and refuses to create new pricing there. With an
+`ADDRESS_FILE`, `FixedPriceEnterprise` counts only if the file's entry for the chain lists the
+same `FixedPrice` as `ConfigHelper`.
+
 `Nautilus.create` validates `nftFactoryAddress`, `fixedRateExchangeAddress` and
 `dispenserAddress` up front, so a missing one fails immediately with a message naming it —
 rather than halfway through a publish.

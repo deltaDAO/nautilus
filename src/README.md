@@ -105,7 +105,8 @@ const nautilus = await Nautilus.create(signer, {
 
 ocean.js's `ConfigHelper` ships contract addresses for a set of chains, including Pontus-X
 devnet (32456) and OP Sepolia (11155420). On a chain it does not know, pass the contract
-addresses in `config` as well.
+addresses in `config` as well. `fixedRateExchangeAddress` defaults to the chain's
+`FixedPriceEnterprise` where Ocean's address data lists one, else to its `FixedPrice`.
 
 ### 3. Download an asset
 

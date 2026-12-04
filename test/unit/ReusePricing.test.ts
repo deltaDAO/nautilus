@@ -5,7 +5,7 @@
  * from its service would go live as it is: another rate, free instead of fixed, a previous
  * owner's exchange. Every difference that can be read from chain is named.
  */
-import { Wallet } from 'ethers'
+import { Interface, Wallet } from 'ethers'
 import { describe, expect, it, vi } from 'vitest'
 import type { PricingConfigWithoutOwner } from '../../src/@types/Publish.js'
 import {
@@ -21,6 +21,9 @@ const BASE_TOKEN = '0x4444444444444444444444444444444444444444'
 const COLLECTOR = '0x5555555555555555555555555555555555555555'
 const ZERO = '0x0000000000000000000000000000000000000000'
 const DATATOKEN = '0x6666666666666666666666666666666666666666'
+/** OP Sepolia's `FixedPriceEnterprise` and `Dispenser` (ocean.js's address data), not the config's. */
+const ENTERPRISE_EXCHANGE = '0x6976320eC365202118B4B0B0906E13DDf21633A5'
+const CHAIN_DISPENSER = '0x30E4CC2C7A9c6aA2b2Ce93586E3Df24a3A00bcDD'
 
 const reads = vi.hoisted(() => ({
   exchange: {} as Record<string, unknown>,
@@ -78,6 +81,7 @@ const fixed: PricingConfigWithoutOwner = { type: 'fixed', freCreationParams }
 const exchange: ExistingPricing = {
   schema: 'fixed',
   exchangeId: '0x01',
+  exchangeAddress: OTHER,
   exchangeOwner: OWNER,
   baseToken: BASE_TOKEN,
   fixedRate: '10.0',
@@ -91,6 +95,7 @@ const exchange: ExistingPricing = {
 /** The dispenser `publish()` creates for `{ type: 'free' }`. */
 const dispenser: ExistingPricing = {
   schema: 'free',
+  dispenserAddress: FACTORY,
   active: true,
   owner: OWNER,
   maxTokens: '1.0',
@@ -108,7 +113,9 @@ const compare = (
     pricing,
     existing,
     owner: OWNER,
-    nftFactoryAddress: FACTORY
+    nftFactoryAddress: FACTORY,
+    // The dispenser fixture is on FACTORY, standing in for the config's dispenser.
+    dispenserAddress: FACTORY
   })
 
 describe('pricingMismatches', () => {
@@ -227,6 +234,42 @@ describe('pricingMismatches', () => {
     expect(compare(undefined, exchange)).to.deep.equal([])
   })
 
+  it('names an exchange on another contract than the service asks for', () => {
+    expect(
+      compare(fixed, { ...exchange, exchangeAddress: ENTERPRISE_EXCHANGE })
+    ).to.deep.equal([
+      `the exchange contract is ${ENTERPRISE_EXCHANGE}, the service wants ${OTHER}`
+    ])
+  })
+
+  it('compares the exchange contract regardless of address case', () => {
+    expect(
+      compare(fixed, { ...exchange, exchangeAddress: OTHER.toLowerCase() })
+    ).to.deep.equal([])
+  })
+
+  it("names a dispenser on another contract than the config's", () => {
+    expect(
+      compare(
+        { type: 'free' },
+        { ...dispenser, dispenserAddress: ENTERPRISE_EXCHANGE }
+      )
+    ).to.deep.equal([
+      `the dispenser contract is ${ENTERPRISE_EXCHANGE}, the chain config's dispenserAddress is ${FACTORY}`
+    ])
+  })
+
+  it('skips the dispenser contract when no config dispenser is given', () => {
+    expect(
+      pricingMismatches({
+        pricing: { type: 'free' },
+        existing: { ...dispenser, dispenserAddress: ENTERPRISE_EXCHANGE },
+        owner: OWNER,
+        nftFactoryAddress: FACTORY
+      })
+    ).to.deep.equal([])
+  })
+
   it('refuses a fixed service without freCreationParams', () => {
     expect(compare({ type: 'fixed' }, exchange)).to.deep.equal([
       "the service's fixed pricing has no freCreationParams"
@@ -236,13 +279,13 @@ describe('pricingMismatches', () => {
 
 describe('readExistingPricing', () => {
   const config = {
-    chainId: 32456,
+    chainId: 11155420,
     fixedRateExchangeAddress: OTHER,
     dispenserAddress: FACTORY
   } as never
   const signer = new Wallet(`0x${'01'.repeat(32)}`)
 
-  it('reads a fixed-rate exchange, its fees and the payment collector', async () => {
+  it('reads a fixed-rate exchange, its fees and the payment collector (config address as fallback)', async () => {
     reads.addresses = []
     reads.exchange = {
       exchangeOwner: OWNER,
@@ -264,7 +307,36 @@ describe('readExistingPricing', () => {
     expect(reads.addresses).to.deep.equal([OTHER])
   })
 
-  it('reads the dispenser at the configured address', async () => {
+  it("reads the exchange on its own contract, not the config's", async () => {
+    reads.addresses = []
+    reads.exchange = {
+      exchangeOwner: OWNER,
+      baseToken: BASE_TOKEN,
+      fixedRate: '10.0',
+      allowedSwapper: ZERO,
+      withMint: true
+    }
+    reads.fees = { marketFee: '0.01', marketFeeCollector: COLLECTOR }
+
+    const existing = await readExistingPricing({
+      signer,
+      chainConfig: config,
+      datatokenAddress: DATATOKEN,
+      info: {
+        schema: 'fixed',
+        exchangeId: '0x01',
+        exchangeAddress: ENTERPRISE_EXCHANGE
+      } as never
+    })
+
+    expect(existing).to.deep.equal({
+      ...exchange,
+      exchangeAddress: ENTERPRISE_EXCHANGE
+    })
+    expect(reads.addresses).to.deep.equal([ENTERPRISE_EXCHANGE])
+  })
+
+  it('reads the dispenser at the configured address (fallback)', async () => {
     reads.addresses = []
     reads.dispenser = {
       active: true,
@@ -286,6 +358,31 @@ describe('readExistingPricing', () => {
     expect(reads.addresses).to.deep.equal([FACTORY])
   })
 
+  it("reads the dispenser the datatoken is registered on, not the config's", async () => {
+    reads.addresses = []
+    reads.dispenser = {
+      active: true,
+      owner: OWNER,
+      maxTokens: '1.0',
+      maxBalance: '100000000.0',
+      allowedSwapper: ZERO,
+      isMinter: true
+    }
+
+    const existing = await readExistingPricing({
+      signer,
+      chainConfig: config,
+      datatokenAddress: DATATOKEN,
+      info: { schema: 'free', dispenserAddress: CHAIN_DISPENSER } as never
+    })
+
+    expect(existing).to.deep.equal({
+      ...dispenser,
+      dispenserAddress: CHAIN_DISPENSER
+    })
+    expect(reads.addresses).to.deep.equal([CHAIN_DISPENSER])
+  })
+
   it('refuses a datatoken without pricing, or an exchange without an id', async () => {
     for (const info of [{ schema: 'none' }, { schema: 'fixed' }])
       await expect(
@@ -296,5 +393,66 @@ describe('readExistingPricing', () => {
           info: info as never
         })
       ).rejects.toThrow(/no pricing to read|could not be read/)
+  })
+})
+
+describe('readExistingPricing on a contract the config’s Router approves', () => {
+  const APPROVED = '0x7777777777777777777777777777777777777777'
+  const ROUTER_READS = new Interface([
+    'function isFixedRateContract(address) view returns (bool)',
+    'function isDispenserContract(address) view returns (bool)'
+  ])
+  const config = {
+    chainId: 11155420,
+    fixedRateExchangeAddress: OTHER,
+    dispenserAddress: FACTORY,
+    routerFactoryAddress: '0x8888888888888888888888888888888888888888'
+  } as never
+  const signer = {
+    call: async (tx: { data: string }) => {
+      const read = ROUTER_READS.parseTransaction({ data: tx.data })
+      if (!read) throw new Error('unexpected eth_call')
+      return ROUTER_READS.encodeFunctionResult(read.name, [
+        read.name === 'isFixedRateContract' &&
+          read.args[0].toLowerCase() === APPROVED.toLowerCase()
+      ])
+    }
+  } as never
+
+  it('reads an approved exchange on its own contract', async () => {
+    reads.addresses = []
+    reads.exchange = {
+      exchangeOwner: OWNER,
+      baseToken: BASE_TOKEN,
+      fixedRate: '10.0',
+      allowedSwapper: ZERO,
+      withMint: true
+    }
+    reads.fees = { marketFee: '0.01', marketFeeCollector: COLLECTOR }
+
+    const existing = await readExistingPricing({
+      signer,
+      chainConfig: config,
+      datatokenAddress: DATATOKEN,
+      info: {
+        schema: 'fixed',
+        exchangeId: '0x01',
+        exchangeAddress: APPROVED
+      } as never
+    })
+
+    expect(existing).to.deep.include({ exchangeAddress: APPROVED })
+    expect(reads.addresses).to.deep.equal([APPROVED])
+  })
+
+  it('refuses a dispenser the Router does not approve', async () => {
+    await expect(
+      readExistingPricing({
+        signer,
+        chainConfig: config,
+        datatokenAddress: DATATOKEN,
+        info: { schema: 'free', dispenserAddress: APPROVED } as never
+      })
+    ).rejects.toThrow(/a dispenser the config's Router approves/)
   })
 })

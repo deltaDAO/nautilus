@@ -3,7 +3,6 @@ import {
   type ComputeEnvironment,
   type ComputeResultStream,
   type Config,
-  ConfigHelper,
   LoggerInstance,
   type LogLevel,
   Nft,
@@ -94,6 +93,7 @@ import {
 } from '../publish/envelope.js'
 import {
   assertNftPermissions,
+  assertPricingUsable,
   createDatatokenForService,
   createNftWithService,
   createPricingForDatatoken,
@@ -116,7 +116,7 @@ import {
 } from '../utils/contracts.js'
 import { resolvePublisherTrustedAlgorithms } from '../utils/helpers/trusted-algorithms.js'
 import { errorMessage } from '../utils/http.js'
-import { getChainId } from '../utils/index.js'
+import { getChainId, getOceanConfig } from '../utils/index.js'
 import { createKeyedLock } from '../utils/keyedLock.js'
 import { guardSigner, type NonceManagement } from '../utils/nonceGuard.js'
 import {
@@ -324,6 +324,11 @@ export interface NautilusOptions
    *
    * The `escrow` ocean.js's `ConfigHelper` fills in (its `Escrow` entry) does not count as a
    * choice. Spreading `ConfigHelper`'s config in here does, so leave its `escrow` out.
+   *
+   * `fixedRateExchangeAddress` defaults to the chain's `FixedPriceEnterprise` (see
+   * `getOceanConfig`); spreading `ConfigHelper`'s config in here overrides that with the
+   * plain `FixedPrice`. Existing exchanges are always used on the contract their datatoken
+   * lists.
    */
   config?: Partial<Config>
   /**
@@ -681,7 +686,8 @@ export class Nautilus {
         )
     }
 
-    const defaults = new ConfigHelper().getConfig(chainId)
+    // Not `ConfigHelper` directly: it only knows the plain `FixedPrice`.
+    const defaults = getOceanConfig(chainId)
 
     if (!defaults)
       this.log.emit(
@@ -924,6 +930,11 @@ export class Nautilus {
 
     await resolvePublisherTrustedAlgorithms(this.node, services)
     await this.assertServicesPublishable(services)
+    await assertPricingUsable({
+      signer: this.signer,
+      chainConfig: this.config,
+      services
+    })
     const preflight = await this.assertValidBeforeSpend({
       ddoSigner,
       asset,
@@ -1102,6 +1113,13 @@ export class Nautilus {
 
       await resolvePublisherTrustedAlgorithms(this.node, services)
       await this.assertServicesPublishable(services)
+      await assertPricingUsable({
+        signer: this.signer,
+        chainConfig: this.config,
+        services: plan
+          .filter((step) => !step.datatokenAddress || step.price)
+          .map((step) => step.service)
+      })
       const preflight = await this.assertValidBeforeSpend({
         ddoSigner,
         asset,
@@ -1220,7 +1238,8 @@ export class Nautilus {
           info
         }),
         owner,
-        nftFactoryAddress: this.config.nftFactoryAddress as string
+        nftFactoryAddress: this.config.nftFactoryAddress as string,
+        dispenserAddress: this.config.dispenserAddress
       })
 
       if (mismatches.length)
@@ -1460,6 +1479,11 @@ export class Nautilus {
 
       await resolvePublisherTrustedAlgorithms(this.node, asset.ddo.services)
       await this.assertServicesPublishable(asset.ddo.services)
+      await assertPricingUsable({
+        signer: this.signer,
+        chainConfig: this.config,
+        services: priced
+      })
       // The NFT is real on an edit; only the datatokens of newly priced services are not.
       const preflight = await this.assertValidBeforeSpend({
         ddoSigner,
