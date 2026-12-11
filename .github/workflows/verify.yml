@@ -198,6 +198,7 @@ jobs:
         run: echo "version=$(tr -d '[:space:]' < .nvmrc)" >> "$GITHUB_OUTPUT"
 
       - name: Upload coverage reports to Codecov
+        # Compares the raw .nvmrc text with the matrix value, so .nvmrc must stay a bare major (e.g. 26).
         if: ${{ steps.nvmrc.outputs.version == format('{0}', matrix.node-version) }}
         uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
         with:
