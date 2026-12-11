@@ -164,9 +164,17 @@ jobs:
         run: npm run docs:build
 
   test:
-    name: Test
+    name: Test (Node ${{ matrix.node-version }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every Node line the published package supports: 22 is the `engines.node` floor,
+        # 26 the .nvmrc default. Only the unit tests run on each; the other jobs use
+        # .nvmrc. The TypeScript matrix stays in the Types job (vitest does not typecheck),
+        # so this is not a cross product.
+        node-version: [22, 24, 26]
 
     steps:
       - name: Clone repository
@@ -176,13 +184,22 @@ jobs:
 
       - name: Install dependencies
         uses: ./.github/actions/install-dependencies
+        with:
+          node-version: ${{ matrix.node-version }}
 
       # No retry wrapper: these are deterministic unit tests, so a retry would
       # hide a real failure rather than work around genuine flakiness.
       - name: Run tests
         run: npm run test:unit:coverage
 
+      # One upload, from the run on the .nvmrc Node.
+      - name: Read default Node version
+        id: nvmrc
+        run: echo "version=$(tr -d '[:space:]' < .nvmrc)" >> "$GITHUB_OUTPUT"
+
       - name: Upload coverage reports to Codecov
+        # Compares the raw .nvmrc text with the matrix value, so .nvmrc must stay a bare major (e.g. 26).
+        if: ${{ steps.nvmrc.outputs.version == format('{0}', matrix.node-version) }}
         uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}

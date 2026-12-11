@@ -31,6 +31,13 @@ nautilus v2 requires **ethers v6** and Node 22 or later. If you are upgrading fr
 [migration guide](/docs/migration) first — the DDO
 model, the transport and the signer library all changed.
 
+:::info
+ethers 6.17.0 pins `ws` 8.21.0, which is affected by
+[GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr) (high, fixed in
+8.23.0). nautilus does not use WebSockets, but if your app uses ethers' `WebSocketProvider`,
+add `"overrides": { "ws": "^8.23.0" }` to your `package.json` until ethers ships a fix.
+:::
+
 ::::steps
 
 ### Create a Signer
