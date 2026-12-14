@@ -10,5 +10,9 @@ compatibility with the supported floor.
 Note for apps that use ethers' `WebSocketProvider`: ethers 6.17.0 (the latest release)
 pins `ws` 8.21.0, which is affected by
 [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr) (high, fixed in
-8.23.0). nautilus does not use WebSockets itself. Until ethers ships a fix, add
-`"overrides": { "ws": "^8.23.0" }` to your `package.json`.
+8.23.0). nautilus does not use WebSockets itself. Until ethers ships a fix, force ethers'
+`ws` to 8.23.0 or later with your package manager, then reinstall:
+
+- npm, in `package.json`: `"overrides": { "ethers": { "ws": "^8.23.0" } }`
+- pnpm, in `pnpm-workspace.yaml`: `overrides:` with the entry `"ethers>ws": ^8.23.0`
+- yarn, in `package.json`: `"resolutions": { "ethers/ws": "^8.23.0" }`
