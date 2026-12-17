@@ -1267,6 +1267,40 @@ describe('completePublish and the pricing of a reused datatoken', () => {
     expect(vi.mocked(writeMetadata)).not.toHaveBeenCalled()
   })
 
+  it('completes a free datatoken whose dispenser names the datatoken as swapper (#235)', async () => {
+    // As the ERC721 factory creates it with ERC20TemplateEnterprise: owned by the factory,
+    // with the datatoken itself as the allowed swapper.
+    vi.mocked(readExistingPricing).mockResolvedValueOnce({
+      ...freeDispenser,
+      owner: NFT_ADDRESS,
+      allowedSwapper: DATATOKEN_ADDRESS
+    })
+    const { nautilus } = await createNautilus()
+
+    const response = await nautilus.completePublish(NFT_ADDRESS, validAsset())
+
+    expect(vi.mocked(createDatatokenForService)).not.toHaveBeenCalled()
+    expect(vi.mocked(createPricingForDatatoken)).not.toHaveBeenCalled()
+    expect(response.services[0]).to.deep.include({
+      datatokenAddress: DATATOKEN_ADDRESS,
+      reused: true
+    })
+  })
+
+  it("refuses a dispenser whose swapper is another datatoken's", async () => {
+    vi.mocked(readExistingPricing).mockResolvedValueOnce({
+      ...freeDispenser,
+      allowedSwapper: SECOND_DATATOKEN
+    })
+    const { nautilus } = await createNautilus()
+
+    await expectThrowsAsync(
+      () => nautilus.completePublish(NFT_ADDRESS, validAsset()),
+      /the allowed swapper is 0x1111.*the service wants 0x0000/
+    )
+    expect(vi.mocked(writeMetadata)).not.toHaveBeenCalled()
+  })
+
   it('does not match by creation order when the pricing says otherwise', async () => {
     // Rebuilt in another order: the fixed-rate service now comes first, but the first
     // datatoken is the free one minted with the NFT.

@@ -218,6 +218,97 @@ describe('pricingMismatches', () => {
     ).to.deep.equal([])
   })
 
+  describe('the allowed swapper of a dispenser created with the NFT (#235)', () => {
+    // ERC20TemplateEnterprise registers its dispenser with the datatoken as the swapper.
+    const enterprise = {
+      ...dispenser,
+      owner: FACTORY,
+      allowedSwapper: DATATOKEN
+    } as ExistingPricing
+    const compareFor = (
+      pricing: PricingConfigWithoutOwner,
+      existing: ExistingPricing,
+      datatokenAddress?: string
+    ) =>
+      pricingMismatches({
+        pricing,
+        existing,
+        owner: OWNER,
+        nftFactoryAddress: FACTORY,
+        dispenserAddress: FACTORY,
+        datatokenAddress
+      })
+
+    it('accepts the datatoken itself as the swapper for the default zero address', () => {
+      expect(compareFor({ type: 'free' }, enterprise, DATATOKEN)).to.deep.equal(
+        []
+      )
+      // Addresses in another case are the same addresses.
+      expect(
+        compareFor({ type: 'free' }, enterprise, DATATOKEN.toLowerCase())
+      ).to.deep.equal([])
+      // An explicit zero address is the default.
+      expect(
+        compareFor(
+          {
+            type: 'free',
+            dispenserParams: { allowedSwapper: ZERO }
+          },
+          enterprise,
+          DATATOKEN
+        )
+      ).to.deep.equal([])
+    })
+
+    it('still names a swapper that is neither zero nor the datatoken', () => {
+      expect(
+        compareFor(
+          { type: 'free' },
+          { ...enterprise, allowedSwapper: OTHER },
+          DATATOKEN
+        )
+      ).to.deep.equal([
+        `the allowed swapper is ${OTHER}, the service wants ${ZERO}`
+      ])
+    })
+
+    it("still names the datatoken as swapper when it is another datatoken's", () => {
+      expect(compareFor({ type: 'free' }, enterprise, OTHER)).to.deep.equal([
+        `the allowed swapper is ${DATATOKEN}, the service wants ${ZERO}`
+      ])
+    })
+
+    it('still names the datatoken as swapper without a datatoken to compare with', () => {
+      expect(compareFor({ type: 'free' }, enterprise)).to.deep.equal([
+        `the allowed swapper is ${DATATOKEN}, the service wants ${ZERO}`
+      ])
+    })
+
+    it('compares an explicit swapper as it is', () => {
+      const pricing: PricingConfigWithoutOwner = {
+        type: 'free',
+        dispenserParams: { allowedSwapper: OTHER }
+      }
+
+      expect(compareFor(pricing, enterprise, DATATOKEN)).to.deep.equal([
+        `the allowed swapper is ${DATATOKEN}, the service wants ${OTHER}`
+      ])
+      expect(
+        compareFor(pricing, { ...enterprise, allowedSwapper: OTHER }, DATATOKEN)
+      ).to.deep.equal([])
+    })
+
+    it('still accepts a zero-address swapper', () => {
+      expect(
+        compareFor(
+          { type: 'free' },
+          { ...enterprise, allowedSwapper: ZERO },
+          DATATOKEN
+        )
+      ).to.deep.equal([])
+    })
+  })
+
   it("compares a dispenser with the service's own dispenser parameters", () => {
     const pricing: PricingConfigWithoutOwner = {
       type: 'free',

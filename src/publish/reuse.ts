@@ -136,6 +136,11 @@ export async function readExistingPricing(params: {
  * `owner` is the publisher. A dispenser created together with the NFT is owned by the
  * ERC721 factory, which deploys it, so `nftFactoryAddress` counts as the owner there.
  *
+ * `datatokenAddress` is the reused datatoken. `ERC20TemplateEnterprise`, the template
+ * `publish()` creates datatokens with, registers its dispenser with the datatoken itself as
+ * the allowed swapper when asked for the zero address. So for the default zero-address
+ * swapper, the datatoken's own address counts as the swapper `publish()` created.
+ *
  * The contract counts too: the exchange's against the service's `fixedRateAddress`, the
  * dispenser's against `dispenserAddress` when given.
  */
@@ -146,9 +151,17 @@ export function pricingMismatches(params: {
   nftFactoryAddress: string
   /** The chain config's dispenser, which `publish()` creates dispensers on. */
   dispenserAddress?: string
+  /** The reused datatoken, which an enterprise dispenser names as its swapper. */
+  datatokenAddress?: string
 }): string[] {
-  const { pricing, existing, owner, nftFactoryAddress, dispenserAddress } =
-    params
+  const {
+    pricing,
+    existing,
+    owner,
+    nftFactoryAddress,
+    dispenserAddress,
+    datatokenAddress
+  } = params
 
   if (!pricing) return []
 
@@ -235,7 +248,14 @@ export function pricingMismatches(params: {
     differs('maxTokens', existing.maxTokens, expected.maxTokens)
   if (!sameUnits(existing.maxBalance, 18, String(expected.maxBalance), 18))
     differs('maxBalance', existing.maxBalance, expected.maxBalance)
-  if (!sameAddress(existing.allowedSwapper, expected.allowedSwapper))
+  const enterpriseSwapper =
+    datatokenAddress !== undefined &&
+    sameAddress(expected.allowedSwapper, ZERO_ADDRESS) &&
+    sameAddress(existing.allowedSwapper, datatokenAddress)
+  if (
+    !sameAddress(existing.allowedSwapper, expected.allowedSwapper) &&
+    !enterpriseSwapper
+  )
     differs(
       'the allowed swapper',
       existing.allowedSwapper,

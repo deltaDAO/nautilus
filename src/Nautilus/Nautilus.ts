@@ -1239,7 +1239,8 @@ export class Nautilus {
         }),
         owner,
         nftFactoryAddress: this.config.nftFactoryAddress as string,
-        dispenserAddress: this.config.dispenserAddress
+        dispenserAddress: this.config.dispenserAddress,
+        datatokenAddress: match.token
       })
 
       if (mismatches.length)
