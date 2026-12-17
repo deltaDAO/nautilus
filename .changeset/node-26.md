@@ -14,5 +14,7 @@ pins `ws` 8.21.0, which is affected by
 `ws` to 8.23.0 or later with your package manager, then reinstall:
 
 - npm, in `package.json`: `"overrides": { "ethers": { "ws": "^8.23.0" } }`
-- pnpm, in `pnpm-workspace.yaml`: `overrides:` with the entry `"ethers>ws": ^8.23.0`
+- pnpm 10.5.1 or later, in `pnpm-workspace.yaml`: `overrides:` with the entry
+  `"ethers>ws": ^8.23.0`. pnpm 10 and older also read
+  `"pnpm": { "overrides": { "ethers>ws": "^8.23.0" } }` in `package.json`; pnpm 11 does not.
 - yarn, in `package.json`: `"resolutions": { "ethers/ws": "^8.23.0" }`

@@ -45,9 +45,16 @@ force ethers' `ws` to 8.23.0 or later until ethers ships a fix, then reinstall:
   }
 }
 ```
-```yaml [pnpm (pnpm-workspace.yaml)]
+```yaml [pnpm 10.5.1+ (pnpm-workspace.yaml)]
 overrides:
   "ethers>ws": ^8.23.0
+```
+```json [pnpm 10 and older (package.json)]
+{
+  "pnpm": {
+    "overrides": { "ethers>ws": "^8.23.0" }
+  }
+}
 ```
 ```json [yarn (package.json)]
 {
