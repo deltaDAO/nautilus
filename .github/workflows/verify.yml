@@ -199,10 +199,16 @@ jobs:
         run: npm run test:unit:coverage
 
       # One upload, from the run on the .nvmrc Node. The comparison is on the exact text,
-      # so the matrix entry and .nvmrc must name the same version (e.g. 26.15.0).
+      # so the matrix entry and .nvmrc must name the same version (e.g. 26.15.0). If they
+      # drift apart, neither step below would run and coverage would stop silently, so
+      # the job fails instead.
       - name: Read default Node version
         id: nvmrc
-        run: echo "version=$(tr -d '[:space:]' < .nvmrc)" >> "$GITHUB_OUTPUT"
+        run: |
+          version=$(tr -d '[:space:]' < .nvmrc)
+          grep -qE "^ +node-version: \[.*'${version//./\\.}'" .github/workflows/verify.yml \
+            || { echo "::error title=Node version drift::.nvmrc ($version) is not in the test matrix"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       # Codecov refuses tokenless uploads from this repository's own branches ("Token
       # required - not valid tokenless upload"), and fork PRs get no secrets. Without the
