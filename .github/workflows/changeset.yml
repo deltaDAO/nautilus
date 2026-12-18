@@ -135,7 +135,7 @@ jobs:
           node-version-file: '.nvmrc'
           package-manager-cache: false
 
-      # Trusted publishing needs npm 11.5.1 or newer. Node 24 bundles a newer one; fail
+      # Trusted publishing needs npm 11.5.1 or newer. Node 24 and later bundle one; fail
       # loudly rather than silently install whatever `npm@latest` is on the day. Plain
       # coreutils on purpose: nothing fetched from the registry runs next to the credential.
       - name: Check npm version

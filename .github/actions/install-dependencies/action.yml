@@ -1,15 +1,26 @@
 name: 'Install dependencies'
 description: 'Prepare repository and all dependencies'
 
+inputs:
+  node-version:
+    description: >-
+      Node.js version to set up instead of the one in .nvmrc. Only the unit-test matrix
+      sets it; every other job runs on .nvmrc.
+    required: false
+    default: ''
+
 runs:
   using: 'composite'
   steps:
     - name: Set up npm
       uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
       with:
-        # Kept in sync with .nvmrc and the `engines.node` floor in package.json.
-        # @oceanprotocol/lib 9 and nautilus 2.x both require Node >= 22.
-        node-version-file: '.nvmrc'
+        # .nvmrc is the CI default (the current LTS). The `engines.node` floor in
+        # package.json (>= 22, which @oceanprotocol/lib 10 also requires) is covered by the
+        # unit-test matrix in verify.yml. Only one of the two inputs is passed: setup-node
+        # warns when both are set.
+        node-version: ${{ inputs.node-version }}
+        node-version-file: ${{ inputs.node-version == '' && '.nvmrc' || '' }}
         cache: 'npm'
 
     - name: Install dependencies

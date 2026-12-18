@@ -164,9 +164,24 @@ jobs:
         run: npm run docs:build
 
   test:
-    name: Test
+    name: Test (Node ${{ matrix.node-version }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      # Secrets cannot be read in `if:`, so the upload steps test this instead.
+      HAS_CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN != '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every Node line the published package supports: 22 is the `engines.node` floor,
+        # 26 the .nvmrc default. Only the unit tests run on each; the other jobs use
+        # .nvmrc. The TypeScript matrix stays in the Types job (vitest does not typecheck),
+        # so this is not a cross product.
+        # Exact patch releases, not bare majors: a bare major resolves to whatever the
+        # runner has cached, which can be older than the latest security release. These
+        # are the latest security releases: 22.24.0 and 24.24.0 from 2026-12-09, 26.15.1 from
+        # 2026-12-17 (CVE-2026-143945, 26 only). Bump them, and .nvmrc, on the next one.
+        node-version: ['22.24.0', '24.24.0', '26.15.1']
 
     steps:
       - name: Clone repository
@@ -176,15 +191,39 @@ jobs:
 
       - name: Install dependencies
         uses: ./.github/actions/install-dependencies
+        with:
+          node-version: ${{ matrix.node-version }}
 
       # No retry wrapper: these are deterministic unit tests, so a retry would
       # hide a real failure rather than work around genuine flakiness.
       - name: Run tests
         run: npm run test:unit:coverage
 
+      # One upload, from the run on the .nvmrc Node. The comparison is on the exact text,
+      # so the matrix entry and .nvmrc must name the same version (e.g. 26.15.1). If they
+      # drift apart, neither step below would run and coverage would stop silently, so
+      # the job fails instead.
+      - name: Read default Node version
+        id: nvmrc
+        run: |
+          version=$(tr -d '[:space:]' < .nvmrc)
+          grep -qE "^ +node-version: \[.*'${version//./\\.}'" .github/workflows/verify.yml \
+            || { echo "::error title=Node version drift::.nvmrc ($version) is not in the test matrix"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # Codecov refuses tokenless uploads from this repository's own branches ("Token
+      # required - not valid tokenless upload"), and fork PRs get no secrets. Without the
+      # CODECOV_TOKEN secret the upload is skipped with a warning instead of reporting
+      # success after a rejected upload. With it, a rejected upload fails the job.
       - name: Upload coverage reports to Codecov
+        if: ${{ steps.nvmrc.outputs.version == matrix.node-version && env.HAS_CODECOV_TOKEN == 'true' }}
         uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage/lcov.info
-          fail_ci_if_error: false
+          flags: unit
+          fail_ci_if_error: true
+
+      - name: Report skipped coverage upload
+        if: ${{ steps.nvmrc.outputs.version == matrix.node-version && env.HAS_CODECOV_TOKEN != 'true' }}
+        run: echo "::warning title=Coverage not uploaded::CODECOV_TOKEN is not set, so the coverage report was not sent to Codecov."
