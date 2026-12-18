@@ -179,8 +179,9 @@ jobs:
         # so this is not a cross product.
         # Exact patch releases, not bare majors: a bare major resolves to whatever the
         # runner has cached, which can be older than the latest security release. These
-        # are the 2026-12-09 security releases. Bump them, and .nvmrc, on the next one.
-        node-version: ['22.24.0', '24.24.0', '26.15.0']
+        # are the latest security releases: 22.24.0 and 24.24.0 from 2026-12-09, 26.15.1 from
+        # 2026-12-17 (CVE-2026-143945, 26 only). Bump them, and .nvmrc, on the next one.
+        node-version: ['22.24.0', '24.24.0', '26.15.1']
 
     steps:
       - name: Clone repository
@@ -199,7 +200,7 @@ jobs:
         run: npm run test:unit:coverage
 
       # One upload, from the run on the .nvmrc Node. The comparison is on the exact text,
-      # so the matrix entry and .nvmrc must name the same version (e.g. 26.15.0). If they
+      # so the matrix entry and .nvmrc must name the same version (e.g. 26.15.1). If they
       # drift apart, neither step below would run and coverage would stop silently, so
       # the job fails instead.
       - name: Read default Node version
